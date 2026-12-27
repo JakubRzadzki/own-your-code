@@ -1,7 +1,8 @@
 name: Release
 
 # Every push builds the programs and tries them on clean machines, so that a broken pipeline shows
-# up before a release and not during one. Only a tag like v0.3.0 publishes.
+# up before a release and not during one. Only a tag like v0.3.0 publishes. Push the tag, or make
+# a release with a new tag on the website of GitHub: that starts this too.
 on:
   push:
 
@@ -140,7 +141,13 @@ jobs:
           path: release
       - name: The tag must be the version in Cargo.toml
         run: grep -Fx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
-      - run: gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "$GITHUB_REF_NAME" --notes "$NOTES"
+      - name: Publish, or add the files if the release was made on the website or by an earlier run
+        run: |
+          if gh release view "$GITHUB_REF_NAME"; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "$GITHUB_REF_NAME" --notes "$NOTES"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
           NOTES: |
