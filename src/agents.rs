@@ -59,9 +59,10 @@ pub enum Hook {
 }
 
 // The path is in quotes because it may contain spaces. sh and PowerShell take everything in single
-// quotes as it is, also a $, but cmd knows only double quotes.
+// quotes as it is, also a $, but cmd knows only double quotes. PowerShell turns every code except 0
+// into 1, unless you tell it which one to pass on.
 const SH: &str = "'PROGRAM' hook";
-const POWERSHELL: &str = "& 'PROGRAM' hook";
+const POWERSHELL: &str = "& 'PROGRAM' hook; exit $LASTEXITCODE";
 const CMD: &str = "\"PROGRAM\" hook";
 
 pub static AGENTS: [Agent; 7] = [
@@ -370,7 +371,7 @@ mod tests {
     fn quotes_in_the_path_do_not_end_the_quoted_path() {
         let program = "/home/o'neil/x";
         assert_eq!(with_program(SH, program), r"'/home/o'\''neil/x' hook");
-        assert_eq!(with_program(POWERSHELL, program), "& '/home/o''neil/x' hook");
+        assert!(with_program(POWERSHELL, program).starts_with("& '/home/o''neil/x' hook;"));
         assert_eq!(with_program(CMD, program), "\"/home/o'neil/x\" hook");
         assert_eq!(with_program("PROGRAM", program), program);
     }
