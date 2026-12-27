@@ -2,10 +2,17 @@ name: Test
 
 on:
   push:
+    branches: ["**"]
   pull_request:
+  workflow_call: # release.yml runs these tests before it publishes
 
 permissions:
   contents: read
+
+# A newer push makes the older run pointless.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   test:
@@ -14,6 +21,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -23,14 +31,32 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo build
-      - run: python -m unittest discover tests
+      - if: runner.os == 'Windows'
+        run: pip install pywinpty # a terminal for the tests, which Python has only on other systems
+      - name: python -m unittest discover tests
+        shell: bash
+        run: |
+          # The tests make their own home folders. This one must stay empty: it catches a test
+          # that would write into the home folder of whoever runs it.
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$RUNNER_TEMP/home" USERPROFILE="$RUNNER_TEMP/home"
+          mkdir "$HOME"
+          python -m unittest discover tests
+          if [ -n "$(ls -A "$HOME")" ]; then
+            echo "A test wrote into the home folder:"
+            find "$HOME"
+            exit 1
+          fi
 
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+      - run: shellcheck install.sh
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - run: npx -y @anthropic-ai/claude-code plugin validate . --strict
-      - run: npx -y @anthropic-ai/claude-code plugin validate plugin --strict
+      - run: npm install -g @anthropic-ai/claude-code
+      - run: claude plugin validate . --strict
+      - run: claude plugin validate plugin --strict

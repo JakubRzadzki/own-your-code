@@ -1,8 +1,46 @@
 # own-your-code
 
-AI writes most of your code. This plugin makes sure you still understand the risky parts before they ship, without walking you through every line.
+AI writes most of your code. This makes sure you still understand the risky parts before they ship, without walking you through every line.
 
-It works in Claude Code, GitHub Copilot, Kiro and any other agent that reads `SKILL.md`.
+It works in Claude Code, GitHub Copilot, Kiro, Codex, Cursor (now Grok Build), Gemini CLI, OpenCode and any other agent that reads `SKILL.md`.
+
+## Install
+
+macOS and Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/JakubRzadzki/own-your-code/main/install.sh | sh
+```
+
+Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/JakubRzadzki/own-your-code/main/install.ps1 | iex
+```
+
+It finds your agents, asks what you want, shows what it will change, and only then changes it:
+
+```text
+┌  own-your-code 0.3.0
+│
+◆  Where should it work?
+│  ● For me, in every project
+│  ○ In this repository, for everyone who clones it
+│
+◆  Which agents?
+│  ◼ Claude Code      found
+│  ◼ Kiro             found
+│  ◻ GitHub Copilot   not found
+│
+◆  How strict?
+│  ● Remind   pauses a risky commit once
+│  ○ Strict   keeps it paused until you explain it or say why not
+│  ○ Quiet    skills only
+```
+
+Run `own-your-code` again to change something, `own-your-code status` to see what is installed, and `own-your-code uninstall` to remove everything. The program is `~/.own-your-code/bin/own-your-code`, if your terminal does not know the short name.
+
+In Codex, open `/hooks` once and trust own-your-code. Codex runs no new hook before that.
 
 ## Example
 
@@ -30,44 +68,69 @@ agent   1. Wrong. dedupe() only cleans the input. The append writes the same day
 | `explain-back` | before a commit or pull request | Sorts the change by risk, asks up to 5 questions, corrects your answers. `quick` means 3 questions, high risk only |
 | `understanding-debt` | after shipping, or in a practice hour | Keeps a private list of what you did not understand and helps you rewrite it by hand |
 
-There is also a **commit reminder**. When an agent is about to commit code that writes data, joins tables, handles money, access or secrets, it is paused once and asks whether you want to go through it. Run the commit again and it goes through. It is a reminder, not a gate.
+Name a skill in the conversation, or type `/own-your-code:explain-back` in Claude Code.
 
-## Install
+There is also a **commit reminder**. When an agent is about to commit code that writes data, joins tables, handles money, access or secrets, the commit is paused and the agent asks whether you want to go through it first.
 
-**Claude Code**
+| Mode | What happens to a risky commit |
+|---|---|
+| `remind` | It is paused once. Run the same commit again and it goes through |
+| `strict` | It stays paused until you explained the code, or said why not. The reason goes to `.understanding/debt.md` |
+| `quiet` | Nothing. You only have the skills |
+
+Strict relies on honesty. The agent is told to run `own-your-code explained` only after you answered, but nothing can force it to.
+
+## Commands
+
+```text
+own-your-code                                                 the menu
+own-your-code install --agent kiro,claude --mode strict --yes
+own-your-code install --project .                             only the skills, in this repository
+own-your-code status                                          what is installed, where, in which mode
+own-your-code uninstall [--agent kiro]
+own-your-code explained                                       strict: the paused code was explained
+own-your-code skip "hotfix, I will go through it on Monday"   strict: commit without explaining
+```
+
+`install` and `uninstall` take `--dry-run`, which only shows the plan.
+
+## What it changes on your computer
+
+| Agent | Skills | Reminder |
+|---|---|---|
+| Claude Code | `~/.claude/skills/own-your-code/` | in the same folder |
+| GitHub Copilot (CLI and VS Code) | `~/.agents/skills/` | `~/.copilot/hooks/own-your-code.json` |
+| Kiro | `~/.kiro/skills/` | `~/.kiro/hooks/own-your-code.json` |
+| Codex | `~/.agents/skills/` | an entry in `~/.codex/hooks.json` |
+| Cursor (Grok Build) | `~/.agents/skills/` | an entry in `~/.cursor/hooks.json` |
+| Gemini CLI | `~/.agents/skills/` | an entry in `~/.gemini/settings.json` |
+| OpenCode | `~/.agents/skills/` | none, it has no hooks for this |
+
+The program and its settings live in `~/.own-your-code/`. Your own entries in the shared files stay as they are, and `uninstall` puts everything back. In a repository it installs only skills: a hook there would call a program that other people do not have.
+
+## Other ways to install
+
+Skills only, without the program and the reminder:
 
 ```bash
 claude plugin marketplace add JakubRzadzki/own-your-code
 claude plugin install own-your-code@own-your-code
 ```
 
-Use it with `/own-your-code:explain-back`.
-
-**GitHub Copilot CLI**
-
 ```bash
 copilot plugin marketplace add JakubRzadzki/own-your-code
 copilot plugin install own-your-code@own-your-code
 ```
 
-In VS Code, run **Chat: Install Plugin from Source** and enter the address of this repository.
-
-**Kiro**
-
-```bash
-git clone https://github.com/JakubRzadzki/own-your-code
-python own-your-code/install.py kiro
-```
-
-Custom agents in Kiro do not load skills by themselves. Add `"skill://~/.kiro/skills/*/SKILL.md"` to their `resources`.
-
-**Codex, Cursor, Gemini CLI, OpenCode and others** (skills only)
-
 ```bash
 npx skills add JakubRzadzki/own-your-code
 ```
 
-**Reminder without an agent hook.** To be reminded when you commit by hand, put this in `.git/hooks/pre-commit` and make the file executable:
+This also helps on a company laptop that blocks programs without a signature.
+
+## When you commit by hand
+
+The reminder can also be a Git hook. Put this in `.git/hooks/pre-commit` and make the file executable:
 
 ```sh
 #!/bin/sh
@@ -81,26 +144,32 @@ Add `.own-your-code.json` to the repository. Everything in it is optional.
 
 ```json
 {
+  "mode": "strict",
   "high": ["pricing/*"],
   "ignore": ["generated/*"],
-  "notes": "Jobs are retried up to 3 times. Amounts are in cents.",
-  "mode": "remind"
+  "notes": "Jobs are retried up to 3 times. Amounts are in cents."
 }
 ```
 
-`high` and `ignore` change what counts as risky. `notes` gives the agent facts for better questions. `mode` is `remind`, `strict` or `quiet`.
-
-## Test it
-
-```bash
-python -m unittest discover tests     # the reminder
-claude plugin eval plugin --runs 1    # the skills, on a real model, counts towards your usage
-```
+`mode` replaces your own mode in this repository. `high` and `ignore` change what counts as risky. `notes` gives the agent facts for better questions.
 
 ## Limits
 
 - The reminder recognises risky code by patterns. It misses some and sometimes flags harmless lines.
+- If the reminder itself breaks, the commit goes through. It must never stop you from working.
 - Nothing here can prove that you understood something. An agent can also ignore a skill, and you can skip every question.
+- The reminder is tested with the real Claude Code, Copilot, Codex and Gemini CLI, on Linux, macOS and Windows, again every week. Kiro and Cursor need an account, so for them it only follows the documentation.
+- It needs Claude Code 2.1.157, Kiro CLI 3 or Kiro IDE 1.0.182, or anything newer. In Cursor it works in the desktop app; the `grok` command is reported to skip it.
+
+## Work on it
+
+You need Rust 1.88, Python 3.11 and Git, or anything newer. The Python tests describe what the program has to do and run the real thing, always with a temporary home directory.
+
+```bash
+cargo build && python -m unittest discover tests
+python tests/real_agents.py codex gemini    # the real agents with a fake model, no account needed
+claude plugin eval plugin --runs 1          # the skills on a real model, counts towards your usage
+```
 
 ## License
 
