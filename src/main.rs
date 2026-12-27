@@ -6,6 +6,7 @@ mod config;
 mod files;
 mod install;
 mod json_file;
+mod menu;
 mod reminder;
 mod risk;
 mod steps;
@@ -25,7 +26,7 @@ use steps::Plan;
 #[command(
     version,
     about = "Understand AI-written code before you ship it.",
-    arg_required_else_help = true
+    after_help = "Run it without a command to get the menu."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -91,7 +92,7 @@ fn main() {
     }
 
     let result = match Cli::parse().command {
-        None => Err("Which command? See --help.".into()),
+        None => menu::run(),
         Some(Command::Install { target, mode }) => install(target, mode),
         Some(Command::Uninstall { target }) => uninstall(target),
         Some(Command::Status) => install::status(),
@@ -172,8 +173,9 @@ fn carry_out(plan: Plan, target: &Target) -> Result<(), String> {
         if target.dry_run {
             return Ok(());
         }
-        if !target.yes {
-            return Err("Add --yes to go ahead, or --dry-run to only look.".into());
+        if !target.yes && !menu::ask("Go ahead?")? {
+            println!("Nothing was changed.");
+            return Ok(());
         }
         plan.run()?;
         println!("Done.");

@@ -12,6 +12,8 @@ publish = false
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
+cliclack = "0.5"
+console = "0.16"
 include_dir = "0.7"
 regex = "1"
 # preserve_order keeps other people's settings files in their order,
