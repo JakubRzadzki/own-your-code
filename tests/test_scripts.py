@@ -4,6 +4,7 @@ The scripts get a release that lies in a folder, with a small fake program in it
 temporary home folder. RealReleaseTest at the end uses the real program: release.yml runs it.
 """
 
+import contextlib
 import functools
 import hashlib
 import http.server
@@ -85,6 +86,8 @@ class ScriptTest(unittest.TestCase):
     def setUpClass(cls):
         folder = Path(tempfile.mkdtemp())
         cls.addClassCleanup(shutil.rmtree, folder, ignore_errors=True)
+        # Without a real home folder, PowerShell 5.1 writes its cache into the folder where it starts.
+        cls.enterClassContext(contextlib.chdir(folder))
         cls.fake = folder / "fake.exe"
         rustc = ["rustc", "--crate-name", "fake", "-C", "strip=symbols", "-o", str(cls.fake), "-"]
         subprocess.run(rustc, input=FAKE, text=True, check=True)
@@ -377,9 +380,6 @@ class InstallPs1Test(ScriptTest):
             "TMP": str(self.temp),
             "TMPDIR": str(self.temp),
             "HOME": str(self.folder),  # PowerShell keeps files there on Linux and macOS
-            # Without a real home folder, PowerShell 5.1 would write this one into the repository.
-            # All tests share it, because making it takes long where many modules are installed.
-            "PSModuleAnalysisCachePath": str(self.fake.with_name("ModuleAnalysisCache")),
         }
 
     def command(self, text, shell=POWERSHELLS[0] if POWERSHELLS else ""):
