@@ -9,6 +9,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -224,7 +225,7 @@ class InstallShTest(ScriptTest):
         self.archive.unlink()
         result = self.install()
         self.assertEqual(result.returncode, 1)
-        self.assertIn("there is no release for it yet", result.stdout)
+        self.assertIn("Is this computer online", result.stdout)
         self.assertEqual(os.listdir(self.home), [])
 
     def test_downloads_from_the_web_with_curl(self):
@@ -245,7 +246,7 @@ class InstallShTest(ScriptTest):
     def test_error_404_says_that_there_is_no_release(self):
         result = self.install(OWN_YOUR_CODE_DOWNLOAD=self.serve(self.release) + "/nothing")
         self.assertEqual(result.returncode, 1)
-        self.assertIn("(error 404) there is no release for it yet", result.stdout)
+        self.assertIn("Error 404 means that there is no release", result.stdout)
 
     def test_takes_the_program_for_this_system(self):
         targets = {
@@ -278,7 +279,7 @@ class InstallShTest(ScriptTest):
         self.assertIn("install.ps1 | iex", result.stdout)
 
     def test_prints_the_line_for_path(self):
-        export = """echo 'export PATH="$HOME/.own-your-code/bin:$PATH"' >> ~/"""
+        export = r"""printf '\n%s\n' 'export PATH="$HOME/.own-your-code/bin:$PATH"' >> ~/"""
         lines = {
             "/bin/zsh": export + ".zshrc",
             "/bin/bash": export + ".bashrc",
@@ -305,6 +306,13 @@ class InstallShTest(ScriptTest):
                         env=self.env, capture_output=True, text=True, start_new_session=True,
                     )
                     self.assertIn("started with [status]", new_terminal.stdout)
+
+    def test_the_line_for_path_does_not_change_the_last_line_of_the_settings(self):
+        settings = self.home / ".bashrc"
+        settings.write_text("export LAST_LINE=mine", "utf-8")  # without a line break at the end
+        line = self.install(SHELL="/bin/bash").stdout.splitlines()[-1]
+        subprocess.run(["sh", "-c", line], env=self.env, check=True)
+        self.assertIn("export LAST_LINE=mine\n", settings.read_text("utf-8"))
 
     def test_says_nothing_about_path_when_it_is_there(self):
         result = self.install(PATH=f"{self.env['PATH']}:{self.program.parent}")
@@ -437,7 +445,7 @@ class InstallPs1Test(ScriptTest):
         self.archive.unlink()
         code, output = self.install()
         self.assertEqual(code, 1)
-        self.assertIn("there is no release for it yet", output)
+        self.assertIn("Is this computer online", output)
 
     def test_downloads_from_the_web(self):
         self.assert_installed(self.install(OWN_YOUR_CODE_DOWNLOAD=self.serve(self.release))[1])
@@ -446,7 +454,7 @@ class InstallPs1Test(ScriptTest):
         address = self.serve(self.release) + "/nothing"
         code, output = self.install(OWN_YOUR_CODE_DOWNLOAD=address)
         self.assertEqual(code, 1)
-        self.assertIn("(error 404) there is no release for it yet", output)
+        self.assertIn("Error 404 means that there is no release", output)
 
     def test_other_systems_get_the_other_script(self):
         code, output = self.install(OS="")
@@ -454,12 +462,30 @@ class InstallPs1Test(ScriptTest):
         self.assertIn("install.sh | sh", output)
 
     def test_prints_the_line_for_path(self):
-        self.assertIn("[Environment]::SetEnvironmentVariable(", self.install()[1])
+        self.assertIn("Set-ItemProperty HKCU:\\Environment Path", self.install()[1])
+
+    @unittest.skipUnless(WINDOWS and "CI" in os.environ, "changes the PATH of this user")
+    def test_the_line_for_path_keeps_the_variables_in_it(self):
+        import winreg
+
+        line = re.search("Set-ItemProperty .*", self.install()[1]).group()
+        access = winreg.KEY_READ | winreg.KEY_WRITE
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", access=access) as key:
+            before, kind = winreg.QueryValueEx(key, "Path")
+            try:
+                for shell in POWERSHELLS:
+                    winreg.SetValueEx(key, "Path", 0, winreg.REG_EXPAND_SZ, r"%JAVA_HOME%\bin")
+                    subprocess.run(self.command(line, shell), env=self.env, check=True)
+                    now = winreg.QueryValueEx(key, "Path")
+                    expected = r"%JAVA_HOME%\bin;%USERPROFILE%\.own-your-code\bin"
+                    self.assertEqual(now, (expected, winreg.REG_EXPAND_SZ))
+            finally:
+                winreg.SetValueEx(key, "Path", 0, kind, before)
 
     def test_says_nothing_about_path_when_it_is_there(self):
         code, output = self.install(PATH=f"{os.environ['PATH']};{self.program.parent}")
         self.assert_installed(output)
-        self.assertNotIn("SetEnvironmentVariable", output)
+        self.assertNotIn("Set-ItemProperty", output)
 
     def test_without_a_terminal_it_prints_the_next_command(self):
         code, output = self.install()
@@ -474,6 +500,12 @@ class InstallPs1Test(ScriptTest):
         script = f"[scriptblock]::Create((Get-Content -Raw '{ROOT / 'install.ps1'}'))"
         output = self.install(f"& ({script}) install --agent kiro,claude --yes")[1]
         self.assertIn("started with [install --agent kiro,claude --yes]", output)
+
+    def test_fails_when_the_program_fails(self):
+        script = f"[scriptblock]::Create((Get-Content -Raw '{ROOT / 'install.ps1'}'))"
+        code, output = self.install(f"& ({script}) fail")
+        self.assertEqual(code, 1)
+        self.assertIn("own-your-code ended with code 7", output)
 
     def test_an_error_does_not_close_the_window(self):
         self.archive.unlink()

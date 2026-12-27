@@ -171,7 +171,8 @@ class MenuTest(unittest.TestCase):
     def test_found_agents_are_selected_and_yes_installs_them(self):
         menu = self.menu(("◼ Kiro", ENTER), ("● Remind", ENTER), ("Go ahead?", ENTER))
         self.assertEqual(menu.code, 0)
-        self.assertIn("◻ Claude Code      not found", menu.text())
+        self.assertIn("◻ Claude Code         not found", menu.text())
+        self.assertIn("◻ Cursor (Grok Build) not found", menu.text())
         self.assertTrue(self.is_installed(".kiro/skills/explain-back/SKILL.md"))
         self.assertFalse(self.is_installed(".claude"))
         self.assertEqual(self.mode(), "remind")
@@ -213,7 +214,7 @@ class MenuTest(unittest.TestCase):
             ("Go ahead?", ENTER),
         )
         second = self.menu(("◼ Kiro", ENTER), ("● Strict", ENTER))
-        self.assertIn("◻ Claude Code      found", second.text())
+        self.assertIn("◻ Claude Code         found", second.text())
         self.assertIn("Everything is already set up.", second.text())
         self.assertEqual(second.code, 0)
 
@@ -296,6 +297,12 @@ class MenuTest(unittest.TestCase):
             command=["/bin/sh", "-c", script],
         )
         self.assertTrue(self.is_installed(".kiro/skills/explain-back/SKILL.md"))
+
+    def test_a_terminal_that_cannot_draw_is_none(self):
+        # For example the one inside Emacs.
+        menu = self.menu(TERM="dumb")
+        self.assertEqual(menu.code, 1)
+        self.assertIn("The menu needs a terminal.", menu.text())
 
     def test_without_a_terminal_it_names_a_command_instead(self):
         result = subprocess.run(

@@ -5,7 +5,7 @@ use serde_json::Value;
 
 /// Files that are never risky. A project can add its own with "ignore".
 const IGNORED: &str = "*.md *.txt *.rst *.lock *-lock.* *.svg *.csv *.snap *.min.* \
-    test/* tests/* */test/* */tests/* test_* */test_* *.test.* *.spec.*";
+    test/* tests/* */test/* */tests/* test_* */test_* *.test.* *.spec.* .own-your-code.json";
 
 const COMMENT: &str = r#"^\s*(#|//|/\*|\*\s|--\s|<!--|""")"#;
 

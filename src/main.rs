@@ -12,7 +12,7 @@ mod reminder;
 mod risk;
 mod steps;
 
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::exit;
 
@@ -107,6 +107,11 @@ fn main() {
     }
 }
 
+/// Prints a line. println! would crash when nobody reads any more: `own-your-code status | head -1`.
+pub fn say(line: &str) {
+    let _ = writeln!(io::stdout(), "{line}");
+}
+
 fn agent_names() -> PossibleValuesParser {
     PossibleValuesParser::new(AGENTS.iter().map(|agent| agent.id))
 }
@@ -167,20 +172,20 @@ fn uninstall(target: Target) -> Result<(), String> {
 /// Shows the plan, asks, and does it.
 fn carry_out(plan: Plan, target: &Target) -> Result<(), String> {
     for line in plan.lines() {
-        println!("{line}");
+        say(&line);
     }
     if plan.steps.is_empty() {
-        println!("Nothing to change.");
+        say("Nothing to change.");
     } else if !target.dry_run {
         if !target.yes && !menu::ask("Go ahead?")? {
-            println!("Nothing was changed.");
+            say("Nothing was changed.");
             return Ok(());
         }
         plan.run()?;
-        println!("Done.");
+        say("Done.");
     }
     for note in &plan.notes {
-        println!("\n{note}");
+        say(&format!("\n{note}"));
     }
     Ok(())
 }

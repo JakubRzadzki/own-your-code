@@ -16,8 +16,7 @@ const WITHOUT_MENU: &str = "Use a command instead, for example:
   own-your-code install --agent claude,kiro --mode remind --yes";
 
 pub fn run() -> Result<(), String> {
-    // cliclack reads the keys from stdin and draws on stderr, so both have to be a terminal.
-    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+    if !has_terminal() {
         return Err(format!("The menu needs a terminal. {WITHOUT_MENU}"));
     }
 
@@ -77,13 +76,20 @@ pub fn run() -> Result<(), String> {
 
 /// Asks one question, for the commands that change something.
 pub fn ask(question: &str) -> Result<bool, String> {
-    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+    if !has_terminal() {
         return Err(
             "There is no terminal to ask in. Add --yes to go ahead, or --dry-run to only look."
                 .into(),
         );
     }
     cliclack::confirm(question).initial_value(true).interact().map_err(stopped)
+}
+
+/// cliclack reads the keys from stdin and draws on stderr, so both have to be a terminal. One that
+/// calls itself "dumb", like the one inside Emacs, cannot draw.
+fn has_terminal() -> bool {
+    let is_dumb = env::var_os("TERM").is_some_and(|name| name == "dumb");
+    io::stdin().is_terminal() && io::stderr().is_terminal() && !is_dumb
 }
 
 /// The folder of the repository, or None for "in every project".
@@ -125,13 +131,13 @@ fn ask_agents(installed: &[&'static Agent]) -> Result<Vec<&'static Agent>, Strin
     Ok(AGENTS.iter().filter(|agent| chosen.contains(&agent.id)).collect())
 }
 
-/// For example "Kiro             found".
+/// For example "Kiro                found".
 fn describe(agent: &Agent, state: &str) -> String {
     let limit = match agent.hook {
         Hook::None => ", skills only",
         _ => "",
     };
-    format!("{:<17}{state}{limit}", agent.name)
+    format!("{:<20}{state}{limit}", agent.name)
 }
 
 fn ask_mode() -> Result<Mode, String> {

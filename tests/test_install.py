@@ -461,6 +461,16 @@ class InstallTest(unittest.TestCase):
                     self.uninstall()
                     self.assertEqual(file.read_text("utf-8"), text)
 
+    def test_nothing_is_removed_while_a_file_with_our_hook_cannot_be_read(self):
+        # The hook would stay in there and call a program that is gone.
+        self.install("--agent", "codex")
+        file = self.home / ".codex/hooks.json"
+        file.write_text(file.read_text("utf-8"), "utf-16")
+        before = self.everything()
+        output = self.uninstall(code=1)
+        self.assertIn("Cannot read ~/.codex/hooks.json", output)
+        self.assertEqual(self.everything(), before)
+
     def test_an_entry_that_was_pasted_by_hand_is_enough(self):
         file = self.write(".codex/hooks.json", "// mine\n{}")
         entry = self.install("--agent", "codex").split("by hand:")[1]
@@ -768,6 +778,17 @@ class InstallTest(unittest.TestCase):
         (self.home / ".own-your-code/config.json").unlink()
         self.uninstall()
         self.assertEqual([path for path in self.home.rglob("*") if path.is_file()], [])
+
+    @unittest.skipIf(WINDOWS, "Windows has no sh")
+    def test_nobody_has_to_read_the_output(self):
+        for command in ("install --yes --agent kiro", "status"):
+            script = f'"$0" {command} 2>errors | true; cat errors'
+            result = subprocess.run(
+                ["/bin/sh", "-c", script, PROGRAM], cwd=self.folder, capture_output=True,
+                env=self.env | {"PATH": os.defpath},
+            )
+            self.assertEqual(result.stdout, b"")
+        self.assertTrue(self.exists(".kiro/skills/explain-back/SKILL.md"))
 
     def test_status_notices_what_is_missing(self):
         self.install("--agent", "claude,kiro")

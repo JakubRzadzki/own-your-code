@@ -63,8 +63,8 @@ download() {
             ;;
         *) cp "${base#file://}/$1" "$temp/$1" ;;
     esac || fail "Cannot download $base/$1" \
-        "Either this computer is offline, or (error 404) there is no release for it yet. See" \
-        "$repository/releases"
+        "Is this computer online, and is there space on its disk? Error 404 means that there is no release" \
+        "for it yet. See $repository/releases"
 }
 
 check_sum() {
@@ -92,7 +92,7 @@ print_path_line() {
     # shellcheck disable=SC2016 # Their shell has to expand $HOME and $PATH, not this one.
     line='export PATH="$HOME/.own-your-code/bin:$PATH"'
     case "${SHELL:-}" in
-        */zsh) line="echo '$line' >> ~/.zshrc" ;;
+        */zsh) line="printf '\\n%s\\n' '$line' >> ~/.zshrc" ;;
         # -U makes fish remember it. Without that, some systems forget it with the terminal.
         */fish) line="fish_add_path -U ~/.own-your-code/bin" ;;
         */bash)
@@ -103,7 +103,7 @@ print_path_line() {
                 settings=.profile
                 if [ -f "$HOME/.bash_profile" ]; then settings=.bash_profile; fi
             fi
-            line="echo '$line' >> ~/$settings"
+            line="printf '\\n%s\\n' '$line' >> ~/$settings"
             ;;
         *)
             echo

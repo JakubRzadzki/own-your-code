@@ -28,9 +28,9 @@ It finds your agents, asks what you want, shows what it will change, and only th
 │  ○ In this repository, for everyone who clones it
 │
 ◆  Which agents?
-│  ◼ Claude Code      found
-│  ◼ Kiro             found
-│  ◻ GitHub Copilot   not found
+│  ◼ Claude Code         found
+│  ◼ Kiro                found
+│  ◻ GitHub Copilot      not found
 │
 ◆  How strict?
 │  ● Remind   pauses a risky commit once
@@ -38,7 +38,15 @@ It finds your agents, asks what you want, shows what it will change, and only th
 │  ○ Quiet    skills only
 ```
 
-Run `own-your-code` again to change something, `own-your-code status` to see what is installed, and `own-your-code uninstall` to remove everything. The program is `~/.own-your-code/bin/own-your-code`, if your terminal does not know the short name.
+The first question only comes up inside a Git repository.
+
+At the end it prints a line that adds the program to your `PATH`. Run that line yourself, once, and open a new terminal. Then you can type:
+
+- `own-your-code` to change something
+- `own-your-code status` to see what is installed
+- `own-your-code uninstall` to remove everything, except that line in your settings
+
+Without that line, the program is `~/.own-your-code/bin/own-your-code`.
 
 In Codex, open `/hooks` once and trust own-your-code. Codex runs no new hook before that.
 

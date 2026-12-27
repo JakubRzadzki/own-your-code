@@ -91,6 +91,7 @@ class RemindTest(unittest.TestCase):
         self.write("README.md", "DELETE FROM users\n")
         self.write("tests/test_db.py", 'db.execute("DELETE FROM users")\n')
         self.write("notes.py", "# DELETE FROM users\n")
+        self.write(".own-your-code.json", '{"notes": "Amounts are in cents."}\n')
         self.assertEqual(self.hook().returncode, 0)
 
     def test_ignores_other_commands(self):

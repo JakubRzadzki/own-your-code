@@ -18,8 +18,8 @@ use serde_json::Value;
 use crate::agents::{AGENTS, Agent, Hook, Skills, find_program};
 use crate::config::{Config, Mode, config_file, home, originals, our_folder, program, short};
 use crate::files::{self, files_in, hash_of};
-use crate::json_file;
 use crate::steps::{Files, Plan, Step, fold};
+use crate::{json_file, say};
 
 static SKILLS: Dir = include_dir!("$CARGO_MANIFEST_DIR/plugin/skills");
 const PLUGIN: &str = include_str!("../plugin/.claude-plugin/plugin.json");
@@ -38,6 +38,10 @@ pub fn for_home(agents: &[&'static Agent], mode: Mode) -> Result<Plan, String> {
         return Err("Cannot find your home directory. Is HOME set?".into());
     }
     let mut draft = Draft { old: known(), ..Draft::default() };
+    // We could not take our hook out of such a file, and it would call a program that is gone.
+    for file in draft.old.hooks.keys().filter(|file| file.exists()) {
+        files::read(file)?;
+    }
     draft.new.mode = mode;
     draft.new.agents = agents.iter().map(|agent| agent.id.to_string()).collect();
     draft.plan.empty_folders = draft.old.created.iter().cloned().collect();
@@ -476,15 +480,15 @@ pub fn found() -> Vec<&'static Agent> {
 pub fn status() -> Result<(), String> {
     let installed = installed();
     let mode = Config::load().unwrap_or_default().mode;
-    println!("own-your-code {}", env!("CARGO_PKG_VERSION"));
+    say(&format!("own-your-code {}", env!("CARGO_PKG_VERSION")));
     if !installed.is_empty() {
-        println!("Mode: {}, {}", mode.name(), mode.meaning());
+        say(&format!("Mode: {}, {}", mode.name(), mode.meaning()));
     }
     if let Some(mode) = mode_of_repository() {
-        println!("Mode in this repository: {}, {}", mode.name(), mode.meaning());
+        say(&format!("Mode in this repository: {}, {}", mode.name(), mode.meaning()));
     }
 
-    println!();
+    say("");
     for agent in &AGENTS {
         let places = if installed.contains(&agent) { places(agent) } else { Vec::new() };
         let state = match (places.is_empty(), has_hook(agent), agent.is_found()) {
@@ -493,9 +497,9 @@ pub fn status() -> Result<(), String> {
             (true, _, true) => "found, not installed",
             (true, _, false) => "not found",
         };
-        println!("{:<20}{state}", agent.name);
+        say(&format!("{:<20}{state}", agent.name));
         for line in fold(&places) {
-            println!(" {line}");
+            say(&format!(" {line}"));
         }
     }
 
@@ -509,10 +513,10 @@ pub fn status() -> Result<(), String> {
             }
         }
         if !places.is_empty() {
-            println!("\nIn this repository, for everyone who clones it:");
+            say("\nIn this repository, for everyone who clones it:");
         }
         for line in fold(&places) {
-            println!(" {line}");
+            say(&format!(" {line}"));
         }
     }
 
@@ -522,12 +526,12 @@ pub fn status() -> Result<(), String> {
     let plan = for_home(&installed, mode)?;
     if plan.steps.is_empty() {
         for note in plan.notes {
-            println!("\n{note}");
+            say(&format!("\n{note}"));
         }
     } else {
-        println!("\nNot up to date. `own-your-code install` would change:");
+        say("\nNot up to date. `own-your-code install` would change:");
         for line in plan.lines() {
-            println!("  {line}");
+            say(&format!("  {line}"));
         }
     }
     Ok(())

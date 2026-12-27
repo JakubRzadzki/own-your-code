@@ -59,7 +59,7 @@ function Install-OwnYourCode {
                     Copy-Item -LiteralPath $from -Destination $to
                 }
             } catch {
-                throw "Cannot download $from ($($_.Exception.Message)) Either this computer is offline, or (error 404) there is no release for it yet. See $repository/releases"
+                throw "Cannot download $from ($($_.Exception.Message)) Is this computer online, and is there space on its disk? Error 404 means that there is no release for it yet. See $repository/releases"
             }
         }
 
@@ -103,6 +103,7 @@ function Install-OwnYourCode {
         # PowerShell makes a list of kiro,claude. The program wants it back as one word.
         $words = @($args | ForEach-Object { $_ -join ',' })
         & $program @words
+        if ($LASTEXITCODE -ne 0) { throw "own-your-code ended with code $LASTEXITCODE." }
     } elseif ([Console]::IsInputRedirected) {
         Write-Host ''
         Write-Host 'There is no terminal for the menu here. To install without questions, run:'
@@ -118,7 +119,9 @@ function Install-OwnYourCode {
         Write-Host ''
         Write-Host 'To start it as own-your-code, run this line once and open a new terminal:'
         Write-Host ''
-        Write-Host '  [Environment]::SetEnvironmentVariable("PATH", [Environment]::GetEnvironmentVariable("PATH", "User") + ";$env:USERPROFILE\.own-your-code\bin", "User")'
+        # The Path can hold names like %JAVA_HOME%. Only the registry gives them back as names, and
+        # not as what they stand for now. The last part tells Windows that something has changed.
+        Write-Host '  Set-ItemProperty HKCU:\Environment Path ((Get-Item HKCU:\Environment).GetValue("Path", "", "DoNotExpandEnvironmentNames") + ";%USERPROFILE%\.own-your-code\bin") -Type ExpandString; [Environment]::SetEnvironmentVariable("OWN_YOUR_CODE", $null, "User")'
     }
 }
 

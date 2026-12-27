@@ -78,6 +78,7 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v7 # one folder for each target
         with:
+          pattern: "*-*-*" # not the packed release, which is there when this runs again
           path: programs
       - run: |
           mkdir release

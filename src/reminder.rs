@@ -17,6 +17,7 @@ use crate::command::{Commit, path_from};
 use crate::config::{Config, Mode, short};
 use crate::files::hash;
 use crate::risk::Rules;
+use crate::say;
 
 const MAX_SHOWN: usize = 6;
 const DEBT: &str = ".understanding/debt.md";
@@ -498,7 +499,7 @@ fn diff(folder: &Path, since: &str, paths: &[String]) -> Option<Vec<Line>> {
 pub fn explained() -> Result<(), String> {
     let Some((repo, paused)) = paused_here()? else { return Ok(()) };
     mark_as_seen(&repo, &paused)?;
-    println!("Marked as explained: {}. The commit can go through now.", count(&paused));
+    say(&format!("Marked as explained: {}. The commit can go through now.", count(&paused)));
     Ok(())
 }
 
@@ -527,7 +528,7 @@ pub fn skip(reason: &str) -> Result<(), String> {
         Ok(()) => format!("Wrote to {DEBT}: {}", count(&paused)),
         Err(problem) => format!("The reason is not written down. {problem}"),
     };
-    println!("{written}. The commit can go through now.");
+    say(&format!("{written}. The commit can go through now."));
     Ok(())
 }
 
@@ -539,7 +540,7 @@ fn paused_here() -> Result<Option<(Repository, Risks)>, String> {
             return Ok(Some((repo, paused)));
         }
     }
-    println!("Nothing is paused in this repository.");
+    say("Nothing is paused in this repository.");
     Ok(None)
 }
 
