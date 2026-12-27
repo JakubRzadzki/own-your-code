@@ -65,7 +65,18 @@ pub fn same_without_hook(one: &str, other: &str, hook: &Value) -> bool {
     without(one).is_some_and(|one| Some(one) == without(other))
 }
 
-/// The ways to all our hooks. A hook is ours if its command contains "own-your-code".
+/// Has somebody pasted our hook into a file that we cannot read, for example because of comments?
+pub fn is_pasted(text: &str) -> bool {
+    calls_us(text) && serde_json::from_str::<Value>(text).is_err()
+}
+
+/// Does this start our program? The name alone does not say much: it is also in the path of a script
+/// in a clone of our repository. `text` is a command, or a whole file with \\ in its paths.
+pub fn calls_us(text: &str) -> bool {
+    text.replace(r"\\", "/").replace('\\', "/").contains(".own-your-code/bin/own-your-code")
+}
+
+/// The ways to all our hooks.
 fn find_ours(text: &str, hook: &Value) -> Option<Vec<Way>> {
     let file: Value = serde_json::from_str(text).ok()?;
     if !has_shape_of(hook, &file) {
@@ -90,7 +101,7 @@ fn search(text: &str, open: usize, way: &Way, found: &mut Vec<Way>) {
         let mut way = way.clone();
         way.push((open, number));
         let command = item.value["command"].as_str().unwrap_or_default();
-        if command.contains("own-your-code") {
+        if calls_us(command) {
             found.push(way);
         } else {
             search(text, item.value_start, &way, found);
@@ -166,10 +177,10 @@ fn update(text: &mut String, way: &Way, hook: &Value) {
 
     // Some agents put hooks into groups. If the user has moved ours into a group of theirs, only our
     // part of it is brought up to date, otherwise the whole group is ours.
-    let (last_open, _) = way[way.len() - 1];
-    let shares_a_group = way.len() > 3 && items(text, last_open).len() > 1;
-    let (place, wanted) =
-        if shares_a_group { (way[way.len() - 1], &entry["hooks"][0]) } else { (way[2], entry) };
+    let last = way[way.len() - 1];
+    let shares_a_group = way.len() > 3 && items(text, last.0).len() > 1;
+    let our_part = entry.get("hooks").map_or(entry, |hooks| &hooks[0]);
+    let (place, wanted) = if shares_a_group { (last, our_part) } else { (way[2], entry) };
 
     let item = &items(text, place.0)[place.1];
     if item.value == *wanted {
@@ -280,26 +291,32 @@ fn line_break(text: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
-    /// A hook in a group, like in Codex and Gemini CLI.
+    /// OURS stands for a command that starts our program.
+    fn text(text: &str) -> String {
+        text.replace("OURS", "/home/x/.own-your-code/bin/own-your-code hook")
+    }
+
+    /// A hook inside a group, like in Codex and Gemini CLI.
     fn in_group() -> Value {
-        json!({"hooks": {"Before": [{"matcher": "Bash", "hooks": [{"command": "own-your-code"}]}]}})
+        let json = r#"{"hooks": {"Before": [{"matcher": "x", "hooks": [{"command": "OURS"}]}]}}"#;
+        serde_json::from_str(&text(json)).unwrap()
     }
 
     /// A hook without a group, like in Cursor.
     fn alone() -> Value {
-        json!({"version": 1, "hooks": {"before": [{"command": "own-your-code"}]}})
+        let json = r#"{"version": 1, "hooks": {"before": [{"command": "OURS"}]}}"#;
+        serde_json::from_str(&text(json)).unwrap()
     }
 
     #[test]
     fn lays_the_hook_out_like_the_rest_of_the_file() {
         for (step, line_break) in [("  ", "\n"), ("    ", "\n"), ("\t", "\n"), ("  ", "\r\n")] {
-            let layout = |text: &str| text.replace("  ", step).replace('\n', line_break);
+            let layout = |json: &str| text(&json.replace("  ", step).replace('\n', line_break));
             let before = layout("{\n  \"b\": 1.50,\n  \"a\": [1, 2]\n}");
             let after = layout(
                 "{\n  \"b\": 1.50,\n  \"a\": [1, 2],\n  \"version\": 1,\n  \"hooks\": {\n    \
-                 \"before\": [\n      {\n        \"command\": \"own-your-code\"\n      }\n    ]\n  }\n}",
+                 \"before\": [\n      {\n        \"command\": \"OURS\"\n      }\n    ]\n  }\n}",
             );
             assert_eq!(add(&before, &alone()), Some(after));
         }
@@ -307,14 +324,14 @@ mod tests {
 
     #[test]
     fn a_file_in_one_line_stays_in_one_line() {
-        let after = r#"{"a": 1, "version": 1, "hooks": {"before":[{"command":"own-your-code"}]}}"#;
-        assert_eq!(add(r#"{"a": 1}"#, &alone()).as_deref(), Some(after));
+        let after = text(r#"{"a": 1, "version": 1, "hooks": {"before":[{"command":"OURS"}]}}"#);
+        assert_eq!(add(r#"{"a": 1}"#, &alone()), Some(after));
     }
 
     #[test]
     fn existing_hooks_keep_their_place_and_their_layout() {
         let before = "{\n  \"version\": 2,\n  \"hooks\": {\n    \"before\": [{ \"command\": \"x\" }]\n  }\n}\n";
-        let after = before.replace(" }]", " }, {\"command\":\"own-your-code\"}]");
+        let after = text(&before.replace(" }]", " }, {\"command\":\"OURS\"}]"));
         assert_eq!(add(before, &alone()), Some(after.clone()));
         assert_eq!(remove(&after, &alone()).as_deref(), Some(before));
     }
@@ -329,27 +346,29 @@ mod tests {
 
     #[test]
     fn an_outdated_hook_is_replaced_where_it_is() {
-        let before = r#"{"version": 1, "hooks": {"before": [{"command": "old/own-your-code"}, {"command": "x"}]}}"#;
-        let after =
-            before.replace(r#"{"command": "old/own-your-code"}"#, r#"{"command":"own-your-code"}"#);
-        assert_eq!(add(before, &alone()), Some(after));
+        let json = r#"{"version": 1, "hooks": {"before": [{HOOK}, {"command": "x"}]}}"#;
+        let before = text(&json.replace("HOOK", r#""command": "/old/OURS""#));
+        let after = text(&json.replace("HOOK", r#""command":"OURS""#));
+        assert_eq!(add(&before, &alone()), Some(after));
     }
 
     #[test]
     fn a_second_hook_of_ours_goes_away() {
-        let before = r#"{"version": 1, "hooks": {"before": [{"command":"own-your-code"}, {"command": "own-your-code 2"}]}}"#;
-        let after = before.replace(r#", {"command": "own-your-code 2"}"#, "");
-        assert_eq!(add(before, &alone()), Some(after));
+        let json = r#"{"version": 1, "hooks": {"before": [{"command":"OURS"}SECOND]}}"#;
+        let before = text(&json.replace("SECOND", r#", {"command": "OURS again"}"#));
+        assert_eq!(add(&before, &alone()), Some(text(&json.replace("SECOND", ""))));
     }
 
     #[test]
     fn in_a_group_of_the_user_only_our_hook_is_touched() {
-        let group =
-            r#"{"hooks": {"Before": [{"matcher": "*", "hooks": [{"command": "x"}, OURS]}]}}"#;
-        let outdated = group.replace("OURS", r#"{"command": "own-your-code", "timeout": 1}"#);
-        let current = group.replace("OURS", r#"{"command":"own-your-code"}"#);
-        assert_eq!(add(&outdated, &in_group()).as_ref(), Some(&current));
-        assert_eq!(remove(&current, &in_group()), Some(group.replace(", OURS", "")));
+        for (hook, event) in [(in_group(), "Before"), (alone(), "before")] {
+            let json = r#"{"version": 1, "hooks": {"EVENT": [{"matcher": "*", "hooks": [{"command": "x"}HOOK]}]}}"#
+                .replace("EVENT", event);
+            let outdated = text(&json.replace("HOOK", r#", {"command": "OURS", "timeout": 1}"#));
+            let current = text(&json.replace("HOOK", r#", {"command":"OURS"}"#));
+            assert_eq!(add(&outdated, &hook).as_ref(), Some(&current));
+            assert_eq!(remove(&current, &hook), Some(json.replace("HOOK", "")));
+        }
     }
 
     #[test]
@@ -362,14 +381,18 @@ mod tests {
     }
 
     #[test]
-    fn looks_only_at_hooks() {
-        let text = r#"{"mcpServers": {"x": {"command": "/src/own-your-code/server"}}}"#;
-        assert_eq!(remove(text, &in_group()).as_deref(), Some(text));
+    fn looks_only_at_hooks_that_start_our_program() {
+        for json in [
+            r#"{"mcpServers": {"x": {"command": "OURS"}}}"#,
+            r#"{"hooks": {"Before": [{"hooks": [{"command": "/src/own-your-code/my-hook.sh"}]}]}}"#,
+        ] {
+            assert_eq!(remove(&text(json), &in_group()), Some(text(json)));
+        }
     }
 
     #[test]
     fn does_not_understand_other_shapes() {
-        for text in [
+        for json in [
             "",
             "{",
             "[]",
@@ -378,8 +401,8 @@ mod tests {
             r#"{"hooks": []}"#,
             r#"{"hooks": {"Before": {}}}"#,
         ] {
-            assert_eq!(add(text, &in_group()), None, "{text}");
-            assert_eq!(remove(text, &in_group()), None, "{text}");
+            assert_eq!(add(json, &in_group()), None, "{json}");
+            assert_eq!(remove(json, &in_group()), None, "{json}");
         }
     }
 
@@ -390,5 +413,13 @@ mod tests {
         assert!(same_without_hook(original, &with_hook, &in_group()));
         let changed = with_hook.replace("\"a\": 1", "\"a\": 2");
         assert!(!same_without_hook(original, &changed, &in_group()));
+    }
+
+    #[test]
+    fn finds_our_hook_in_a_file_with_comments() {
+        assert!(is_pasted(&text("// mine\n{\"command\": \"'OURS'\"}")));
+        assert!(is_pasted(r"// mine {'C:\\Users\\x\\.own-your-code\\bin\\own-your-code.exe'}"));
+        assert!(!is_pasted("// see /src/own-your-code\n{}"));
+        assert!(!is_pasted(&text(r#"{"allowed": ["OURS"]}"#)));
     }
 }

@@ -1,5 +1,6 @@
-//! Our own folder, ~/.own-your-code: the program, and config.json with the mode and the agents.
+//! Our own folder, ~/.own-your-code: the program, and config.json with what is installed.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -48,13 +49,18 @@ impl Mode {
 
 /// What config.json holds. The hooks read the mode from here, so changing it does not change the
 /// hooks themselves: Codex asks to approve a hook again after every change.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default)]
 pub struct Config {
     pub mode: Mode,
     /// Ids from the table in agents.rs.
-    pub agents: Vec<String>,
+    pub agents: BTreeSet<String>,
+    /// Every file that we wrote, with a hash of what we wrote. If the file has another hash now, the
+    /// user has changed it.
+    pub files: BTreeMap<PathBuf, String>,
+    /// The files of agents that hold our hook, with the id of the agent.
+    pub hooks: BTreeMap<PathBuf, String>,
     /// Folders that did not exist before. Uninstall removes them again if they are empty.
-    pub created: Vec<PathBuf>,
+    pub created: BTreeSet<PathBuf>,
 }
 
 impl Config {
@@ -62,29 +68,66 @@ impl Config {
     pub fn load() -> Option<Config> {
         let text = fs::read_to_string(config_file()).ok()?;
         let json: Value = serde_json::from_str(&text).ok()?;
-        let texts = |key: &str| -> Vec<String> {
+        let list = |key: &str| -> Vec<String> {
             let items = json[key].as_array().cloned().unwrap_or_default();
             items.iter().filter_map(|item| item.as_str().map(String::from)).collect()
         };
+        let table = |key: &str| -> BTreeMap<PathBuf, String> {
+            let items = json[key].as_object().cloned().unwrap_or_default();
+            let text = |value: Value| value.as_str().unwrap_or_default().to_string();
+            items.into_iter().map(|(path, value)| (path.into(), text(value))).collect()
+        };
         Some(Config {
             mode: json["mode"].as_str().and_then(Mode::from_name).unwrap_or_default(),
-            agents: texts("agents"),
-            created: texts("created").into_iter().map(PathBuf::from).collect(),
+            agents: list("agents").into_iter().collect(),
+            files: table("files"),
+            hooks: table("hooks"),
+            created: list("created").into_iter().map(PathBuf::from).collect(),
         })
     }
 
     pub fn to_text(&self) -> String {
+        // JSON can only hold paths that are Unicode.
+        let table = |paths: &BTreeMap<PathBuf, String>| -> Value {
+            paths.iter().filter_map(|(path, text)| Some((path.to_str()?, text.as_str()))).collect()
+        };
         let created: Vec<&str> = self.created.iter().filter_map(|folder| folder.to_str()).collect();
         let json = json!({
             "mode": self.mode.name(),
             "agents": self.agents,
+            "files": table(&self.files),
+            "hooks": table(&self.hooks),
             "created": created,
         });
         format!("{json:#}\n")
     }
+
+    /// What is true on the way from this config to a new one, when some files are still old and some
+    /// are new already. Both are ours, so a file can have two hashes here.
+    pub fn on_the_way_to(&self, new: &Config) -> Config {
+        let mut both = self.clone();
+        both.mode = new.mode;
+        both.agents.extend(new.agents.clone());
+        both.hooks.extend(new.hooks.clone());
+        both.created.extend(new.created.clone());
+        for (file, hash) in &new.files {
+            match both.files.get(file) {
+                Some(old) if old.contains(hash) => {}
+                Some(old) => {
+                    let hashes = format!("{old} {hash}");
+                    both.files.insert(file.clone(), hashes);
+                }
+                None => {
+                    both.files.insert(file.clone(), hash.clone());
+                }
+            }
+        }
+        both
+    }
 }
 
-/// The home directory. Empty if there is none. steps.rs refuses to go on then.
+/// The home directory. If HOME is not set, the one from the list of users. Empty if there is none
+/// at all, and then install.rs refuses to go on.
 pub fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_default()
 }

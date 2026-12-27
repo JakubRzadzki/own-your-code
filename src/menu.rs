@@ -9,7 +9,7 @@ use console::{Term, measure_text_width, style, truncate_str};
 
 use crate::agents::{AGENTS, Agent, Hook};
 use crate::config::{Config, Mode};
-use crate::install::{self, found, repository};
+use crate::install::{self, found, project};
 
 const WITHOUT_MENU: &str = "Use a command instead, for example:
 
@@ -88,10 +88,7 @@ pub fn ask(question: &str) -> Result<bool, String> {
 
 /// The folder of the repository, or None for "in every project".
 fn ask_place() -> Result<Option<PathBuf>, String> {
-    let folder = match repository() {
-        Some(folder) => folder,
-        None => return Ok(None),
-    };
+    let Some(folder) = project() else { return Ok(None) };
     // Only its name, because the plan shows the whole path before anything changes.
     let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let (for_me, no_hint) = fit("For me, in every project", "");

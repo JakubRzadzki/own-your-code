@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::command::{Commit, path_from};
 use crate::config::{Config, Mode, short};
+use crate::files::hash;
 use crate::risk::Rules;
 
 const MAX_SHOWN: usize = 6;
@@ -373,7 +374,7 @@ impl Risks {
             if balance[line.text.trim_end()] == 0 {
                 continue;
             }
-            let hash = hash(&format!("{}\0{}", line.path, line.text.trim()));
+            let hash = hash(format!("{}\0{}", line.path, line.text.trim()).as_bytes());
             if !seen.insert(hash.clone()) {
                 continue;
             }
@@ -403,16 +404,6 @@ impl Risks {
             places: places.map(|(place, label)| (place.into(), label.into())).collect(),
         })
     }
-}
-
-/// FNV-1a. The hasher that comes with Rust may give other results in the next version of Rust.
-/// Then everything that was explained would be reported again.
-fn hash(text: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.bytes() {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
-    }
-    format!("{hash:016x}")
 }
 
 /// One line that the commit adds or removes.

@@ -106,7 +106,11 @@ own-your-code skip "hotfix, I will go through it on Monday"   strict: commit wit
 | Gemini CLI | `~/.agents/skills/` | an entry in `~/.gemini/settings.json` |
 | OpenCode | `~/.agents/skills/` | none, it has no hooks for this |
 
-The program and its settings live in `~/.own-your-code/`. Your own entries in the shared files stay as they are, and `uninstall` puts everything back. In a repository it installs only skills: a hook there would call a program that other people do not have.
+The program and its settings live in `~/.own-your-code/`. Your own entries in the shared files stay as they are, and `uninstall` puts everything back.
+
+It keeps a list of the files it wrote, and changes or deletes only those. If you changed one of our skills, or already had your own with the same name, yours stays and it tells you so.
+
+In a repository it installs only skills. A hook there would call a program that other people do not have.
 
 ## Other ways to install
 

@@ -24,6 +24,21 @@ SHARED_FILES = {
     "gemini": (".gemini/settings.json", "BeforeTool"),
 }
 
+# The files with nothing but our hook.
+OWN_FILES = [
+    ".claude/skills/own-your-code/hooks/hooks.json",
+    ".copilot/hooks/own-your-code.json",
+    ".kiro/hooks/own-your-code.json",
+]
+
+
+def hash_of(content):
+    """The hash that config.json has for every file: FNV-1a with 64 bits."""
+    result = 0xCBF29CE484222325
+    for byte in content:
+        result = (result ^ byte) * 0x100000001B3 % 2**64
+    return f"{result:016x}"
+
 
 def shared_file(event):
     """A file with settings and a hook of somebody else, laid out in an unusual way."""
@@ -87,6 +102,8 @@ class InstallTest(unittest.TestCase):
             data = path.lstat()
             is_file = path.is_file()
             content = path.read_bytes() if is_file else None
+            if path.name == PROGRAM.name and is_file:
+                content = len(content)  # a failing test would print the whole program
             found[str(path)] = (content, data.st_mode, data.st_mtime_ns if is_file else None)
         return found
 
@@ -177,13 +194,33 @@ class InstallTest(unittest.TestCase):
     def test_an_unknown_agent_is_an_error(self):
         self.assertIn("possible values: claude, copilot", self.install("--agent", "x", code=2))
 
+    def pretend_an_older_version_wrote(self, path, content):
+        """Writes a file and lists it in config.json, as an older version would have done."""
+        file = self.write(path, content)
+        config = self.read_json(".own-your-code/config.json")
+        config["files"][str(file)] = hash_of(content.encode())
+        config["created"].append(str(file.parent))
+        self.write(".own-your-code/config.json", json.dumps(config))
+
     def test_an_older_version_is_replaced_completely(self):
-        self.write(".kiro/skills/explain-back/SKILL.md", "---\n  plugin: own-your-code\n---\n")
-        self.write(".kiro/skills/explain-back/scripts/remind.py", "print('old')\n")
-        self.write(".kiro/hooks/own-your-code.json", '{"command": "python3 own-your-code/remind.py"}')
+        self.install("--agent", "kiro")
+        new = self.content()
+        self.pretend_an_older_version_wrote(".kiro/skills/explain-back/SKILL.md", "old")
+        self.pretend_an_older_version_wrote(".kiro/skills/explain-back/scripts/remind.py", "old")
+        self.pretend_an_older_version_wrote(".kiro/skills/old-skill/SKILL.md", "old")
+        self.pretend_an_older_version_wrote(".kiro/hooks/own-your-code.json", "old")
+        output = self.install()
+        self.assertIn("~ ~/.kiro/skills/explain-back\n", output)
+        self.assertIn("- ~/.kiro/skills/explain-back/scripts/remind.py", output)
+        self.assertFalse(self.exists(".kiro/skills/old-skill/SKILL.md"))
+        self.uninstall()
+        self.install("--agent", "kiro")
+        self.assertEqual(self.content(), new)
+
+    def test_the_hook_of_the_old_python_version_is_replaced(self):
+        old = '{"hooks": [{"name": "own-your-code", "command": "python3 remind.py"}]}'
+        self.write(".kiro/hooks/own-your-code.json", old)
         self.install()
-        self.assertFalse(self.exists(".kiro/skills/explain-back/scripts"))
-        self.assertIn("name: explain-back", (self.home / ".kiro/skills/explain-back/SKILL.md").read_text("utf-8"))
         self.assertNotIn("remind.py", (self.home / ".kiro/hooks/own-your-code.json").read_text("utf-8"))
 
     def test_an_installation_that_stopped_halfway_goes_on(self):
@@ -196,6 +233,27 @@ class InstallTest(unittest.TestCase):
         output = self.install()
         self.assertIn("+ ~/.kiro/hooks/own-your-code.json", output)
         self.assertNotIn("skills", output)
+
+    def test_an_agent_that_failed_is_not_forgotten(self):
+        self.write(".kiro/skills", "a file in the way")
+        self.install("--agent", "claude,kiro", code=1)
+        (self.home / ".kiro/skills").unlink()
+        self.install()
+        self.assertTrue(self.exists(".kiro/skills/explain-back/SKILL.md"))
+        self.assertTrue(self.exists(".kiro/hooks/own-your-code.json"))
+
+    def test_an_update_that_stopped_halfway_goes_on(self):
+        self.install("--agent", "kiro")
+        for skill in SKILLS:
+            self.pretend_an_older_version_wrote(f".kiro/skills/{skill}/SKILL.md", "old")
+        hooks = self.home / ".kiro/hooks"
+        shutil.rmtree(hooks)
+        hooks.write_text("a file in the way", "utf-8")
+        self.install(code=1)  # the skills are new now, but it did not get to the end
+        hooks.unlink()
+        self.assertNotIn("changed", self.install())
+        self.uninstall()
+        self.assertFalse(self.exists(".kiro/skills"))
 
     def test_folders_that_moved_are_respected(self):
         moved = {
@@ -213,6 +271,25 @@ class InstallTest(unittest.TestCase):
         ):
             self.assertTrue(self.exists(path), path)
         self.uninstall(**moved)
+        self.assertEqual(self.content(), {})
+
+    def test_uninstall_also_finds_folders_that_moved_later(self):
+        names = {"CLAUDE_CONFIG_DIR": "c1", "CODEX_HOME": "c2", "COPILOT_HOME": "c3"}
+        moved = {name: str(self.home / folder) for name, folder in names.items()}
+        self.install("--agent", "claude,codex,copilot", **moved)
+        self.uninstall()  # without the variables
+        self.assertEqual(self.content(), {})
+
+    def test_two_folders_of_the_same_agent_can_both_have_it(self):
+        # Some people have one folder for work and one for themselves.
+        work = {"CLAUDE_CONFIG_DIR": str(self.home / "work"), "CODEX_HOME": str(self.home / "work")}
+        self.install("--agent", "claude,codex")
+        self.install(**work)
+        for folder in (".claude", "work"):
+            self.assertTrue(self.exists(f"{folder}/skills/own-your-code/hooks/hooks.json"), folder)
+        self.assertIn("own-your-code", (self.home / ".codex/hooks.json").read_text("utf-8"))
+        self.assertIn("own-your-code", (self.home / "work/hooks.json").read_text("utf-8"))
+        self.uninstall()
         self.assertEqual(self.content(), {})
 
     # The hooks, started the way each agent does it
@@ -385,10 +462,40 @@ class InstallTest(unittest.TestCase):
                     self.assertEqual(file.read_text("utf-8"), text)
 
     def test_an_entry_that_was_pasted_by_hand_is_enough(self):
-        file = self.write(".codex/hooks.json", '// mine\n{"command": "own-your-code hook"}')
-        self.assertNotIn("by hand", self.install("--agent", "codex"))
+        file = self.write(".codex/hooks.json", "// mine\n{}")
+        entry = self.install("--agent", "codex").split("by hand:")[1]
+        # The program printed a path with \\ on Windows, and run_program() made // out of that.
+        text = "// mine\n" + (entry.replace("/", "\\") if WINDOWS else entry)
+        file.write_text(text, "utf-8")
+        self.assertRegex(self.run_program("status"), r"Codex +installed\n")
+        self.assertNotIn("by hand", self.install())
         self.assertIn("Take own-your-code out by hand.", self.uninstall())
-        self.assertIn("own-your-code hook", file.read_text("utf-8"))
+        self.assertEqual(file.read_text("utf-8"), text)
+
+    def test_dry_run_shows_what_is_left_to_do_by_hand(self):
+        self.write(".codex/hooks.json", "// mine\n{}")
+        output = self.run_program("install", "--agent", "codex", "--dry-run")
+        self.assertIn("add this to it by hand", output)
+
+    def test_a_hook_of_somebody_else_with_our_name_in_it_stays(self):
+        theirs = {"command": "bash ~/src/own-your-code/my-hook.sh", "hooks": []}
+        for agent, (path, event) in SHARED_FILES.items():
+            with self.subTest(agent):
+                before = json.dumps({"hooks": {event: [theirs]}})
+                file = self.write(path, before)
+                self.install("--agent", agent)
+                self.assertEqual(json.loads(file.read_text("utf-8"))["hooks"][event][0], theirs)
+                self.uninstall()
+                self.assertEqual(file.read_text("utf-8"), before)
+
+    @unittest.skipIf(WINDOWS, "Windows has no such permissions")
+    def test_the_copy_of_a_private_file_is_private(self):
+        self.write(".gemini/settings.json", '{"key": "my-password"}').chmod(0o600)
+        self.install("--agent", "gemini")
+        files = [path for path in self.home.rglob("*.json") if "my-password" in path.read_text("utf-8")]
+        self.assertEqual(len(files), 2)
+        for file in files:
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600, file)
 
     @unittest.skipIf(WINDOWS, "links need special rights on Windows")
     def test_a_settings_file_that_is_a_link_stays_a_link(self):
@@ -402,22 +509,98 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(link.is_symlink())
         self.assertEqual(target.read_bytes(), shared_file("BeforeTool"))
 
-    # Folders of others
+    @unittest.skipIf(WINDOWS, "links need special rights on Windows")
+    def test_a_settings_file_that_became_a_link_later_loses_our_hook_too(self):
+        self.install("--agent", "gemini")
+        link = self.home / ".gemini/settings.json"
+        target = self.home / "dotfiles.json"
+        link.rename(target)
+        link.symlink_to(target)
+        self.uninstall()
+        self.assertNotIn("own-your-code", target.read_text("utf-8"))
+
+    # Skills of others, and skills of ours that the user has changed
 
     def test_a_different_skill_with_the_same_name_stays(self):
         file = self.write(".agents/skills/plan-first/SKILL.md", "---\nname: plan-first\n---\nmine")
-        self.assertIn("plan-first is not from own-your-code", self.install("--agent", "codex"))
+        output = self.install("--agent", "codex")
+        self.assertRegex(output, r"was there before stays as it is(.|\n)*~/.agents/skills/plan-first\n")
         self.assertTrue(self.exists(".agents/skills/explain-back/SKILL.md"))
         self.uninstall()
         self.assertIn("mine", file.read_text("utf-8"))
         self.assertFalse(self.exists(".agents/skills/explain-back"))
+
+    def test_a_skill_that_the_user_changed_stays(self):
+        self.install("--agent", "claude,kiro")
+        for folder in (".kiro/skills", ".claude/skills/own-your-code/skills"):
+            with self.subTest(folder):
+                file = self.write(f"{folder}/explain-back/SKILL.md", "my own version")
+                output = self.install()
+                self.assertIn("Nothing to change.", output)
+                self.assertIn("changed stays as it is", output)
+                self.assertIn(f"~/{folder}/explain-back/SKILL.md", output)
+                self.assertIn(f"~/{folder}/explain-back/SKILL.md", self.run_program("status"))
+        output = self.uninstall()
+        self.assertIn("changed stays", output)
+        files = [path for path in self.home.rglob("*") if path.is_file()]
+        self.assertEqual([path.read_text("utf-8") for path in files], ["my own version"] * 2)
+
+    def test_a_hook_that_was_switched_off_goes_away_with_the_program(self):
+        # Kiro writes to our file when you switch the hook off. It would call a missing program.
+        self.install("--agent", "claude,copilot,kiro")
+        for path in OWN_FILES:
+            text = (self.home / path).read_text("utf-8")
+            self.write(path, text.replace('"type"', '"enabled": false, "type"'))
+        self.assertIn("What you have changed stays", self.install())
+        self.uninstall()
+        self.assertEqual(self.everything(), {})
+
+    def test_a_hook_that_the_user_added_to_our_file_stays(self):
+        self.install("--agent", "claude,copilot,kiro")
+        for path in OWN_FILES:
+            text = (self.home / path).read_text("utf-8")
+            self.write(path, text.replace('"type"', '"mine": {"type": "command"}, "type"'))
+        self.assertIn("What you have changed stays", self.uninstall())
+        for path in OWN_FILES:
+            self.assertTrue(self.exists(path), path)
+
+    def test_a_changed_skill_can_be_replaced_by_deleting_it(self):
+        self.install("--agent", "kiro")
+        before = self.content()
+        self.write(".kiro/skills/explain-back/SKILL.md", "my own version").unlink()
+        self.install()
+        self.assertEqual(self.content(), before)
+
+    def test_a_file_that_the_user_added_to_a_skill_stays(self):
+        self.install("--agent", "kiro")
+        self.write(".kiro/skills/explain-back/notes.md", "mine")
+        self.assertIn("Nothing to change.", self.install())
+        self.uninstall()
+        files = [path.name for path in (self.home / ".kiro").rglob("*") if path.is_file()]
+        self.assertEqual(files, ["notes.md"])
+
+    def test_the_same_skills_from_another_installer_stay(self):
+        # For example from `npx skills`. The user can remove them with that.
+        self.install("--agent", "opencode")
+        self.write(".own-your-code/config.json", "{}")  # as if they were not from us
+        before = {path: value for path, value in self.content().items() if ".agents" in path}
+        self.install("--agent", "opencode,codex")
+        self.uninstall()
+        self.assertEqual(self.content(), before)
+
+    def test_older_skills_from_another_installer_stay(self):
+        self.write(".kiro/skills/explain-back/SKILL.md", "---\n  plugin: own-your-code\n---\n")
+        self.assertRegex(self.run_program("status"), r"Kiro +found, not installed")
+        self.assertIn("was there before", self.install())
+        self.uninstall()
+        self.assertTrue(self.exists(".kiro/skills/explain-back/SKILL.md"))
 
     def test_a_git_repository_in_place_of_the_plugin_stays(self):
         manifest = '{"name": "own-your-code"}'
         self.write(".claude/skills/own-your-code/.claude-plugin/plugin.json", manifest)
         self.write(".claude/skills/own-your-code/.git/HEAD", "my work")
         before = self.content()
-        self.assertIn("so it stays as it is", self.install("--agent", "claude"))
+        self.assertIn("was there before stays", self.install("--agent", "claude"))
         self.uninstall()
         self.assertEqual(self.content(), before)
 
@@ -427,17 +610,20 @@ class InstallTest(unittest.TestCase):
         link = self.home / ".kiro/skills/explain-back"
         link.parent.mkdir(parents=True)
         link.symlink_to(target)
-        self.install()
-        self.assertFalse(link.is_symlink())
+        before = self.content()
+        self.assertIn("was there before stays", self.install())
         self.uninstall()
-        self.assertEqual(len(list(target.iterdir())), 1)
+        self.assertEqual(self.content(), before)
 
-    def test_skills_from_another_installer_are_left_alone(self):
-        self.write(".kiro/skills/explain-back/SKILL.md", "---\n  plugin: own-your-code\n---\n")
-        self.assertRegex(self.run_program("status"), r"Kiro +found, not installed")
-        self.install("--agent", "claude")
-        self.uninstall()
-        self.assertTrue(self.exists(".kiro/skills/explain-back/SKILL.md"))
+    @unittest.skipIf(WINDOWS, "links need special rights on Windows")
+    def test_a_link_to_nowhere_does_not_stop_the_rest(self):
+        # For example to a disk that is not connected right now.
+        link = self.home / ".kiro/skills/explain-back"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.home / "usb")
+        self.assertIn("was there before stays", self.install("--agent", "kiro"))
+        self.assertTrue(self.exists(".kiro/skills/plan-first/SKILL.md"))
+        self.assertTrue(link.is_symlink())
 
     def test_shared_skills_stay_as_long_as_somebody_uses_them(self):
         self.install("--agent", "codex,opencode")
@@ -446,6 +632,19 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(self.exists(".agents/skills/explain-back/SKILL.md"))
         self.uninstall("--agent", "opencode")
         self.assertEqual(self.content(), {})
+
+    @unittest.skipIf(WINDOWS, "links need special rights on Windows")
+    def test_the_same_for_a_folder_that_is_shared_through_a_link(self):
+        shared = self.home / ".agents/skills"
+        shared.mkdir(parents=True)
+        (self.home / ".kiro").mkdir()
+        (self.home / ".kiro/skills").symlink_to(shared)
+        before = self.content()
+        self.install("--agent", "kiro,codex")
+        self.uninstall("--agent", "kiro")
+        self.assertTrue((shared / "explain-back/SKILL.md").exists())
+        self.uninstall()
+        self.assertEqual(self.content(), before)
 
     # The copy from the Claude Code marketplace
 
@@ -468,9 +667,10 @@ class InstallTest(unittest.TestCase):
         self.put_marketplace_copy(scope="user")
         script = "echo Plugin is busy& exit /b 1" if WINDOWS else "echo Plugin is busy; exit 1"
         self.add_program("claude", script)
-        output = self.install("--agent", "claude", code=1)
+        output = self.install("--agent", "claude,kiro", code=1)
         self.assertIn("This command failed: claude plugin uninstall", output)
         self.assertIn("Plugin is busy", output)
+        self.assertTrue(self.exists(".kiro/hooks/own-your-code.json"), "everything else is done")
 
     def test_without_the_claude_program_it_only_names_the_command(self):
         self.put_marketplace_copy(scope="user")
@@ -502,6 +702,43 @@ class InstallTest(unittest.TestCase):
         self.uninstall("--project", str(repository))
         self.assertEqual(list(repository.iterdir()), [])
 
+    def test_changes_to_the_skills_of_a_repository_stay_until_they_are_committed(self):
+        repository = self.folder / "app"
+        repository.mkdir()
+        git = ["git", "-c", "user.name=x", "-c", "user.email=x", "-C", str(repository)]
+        subprocess.run([*git, "init", "-q"], check=True)
+        self.install("--project", str(repository), "--agent", "kiro", PATH=os.environ["PATH"])
+        file = repository / ".kiro/skills/explain-back/SKILL.md"
+        original = file.read_text("utf-8")
+        file.write_text(original + "for our team", "utf-8")
+
+        output = self.install("--project", str(repository), PATH=os.environ["PATH"])
+        self.assertIn("changed stays", output)
+        self.assertIn("for our team", file.read_text("utf-8"))
+
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "x"], check=True)
+        self.install("--project", str(repository), PATH=os.environ["PATH"])
+        self.assertEqual(file.read_text("utf-8"), original)
+
+    def test_status_shows_the_skills_of_the_repository(self):
+        repository = self.folder / "app"
+        (repository / ".git").mkdir(parents=True)
+        self.assertNotIn("In this repository", self.run_program("status", cwd=repository))
+        self.assertNotIn("In this repository", self.run_program("status"))
+        self.install("--project", str(repository), "--agent", "kiro")
+        output = self.run_program("status", cwd=repository)
+        self.assertRegex(output, r"In this repository(.|\n)*app/.kiro/skills/explain-back \(\+2\)")
+
+    def test_a_home_folder_in_git_is_not_a_project(self):
+        # Some people have a repository there with their settings.
+        (self.home / ".git").mkdir()
+        self.install("--agent", "kiro")
+        self.assertNotIn("In this repository", self.run_program("status", cwd=self.home))
+        before = self.content()
+        self.assertIn("your home folder", self.uninstall("--project", ".", code=1, cwd=self.home))
+        self.assertEqual(self.content(), before)
+
     def test_a_repository_that_does_not_exist_is_an_error(self):
         output = self.install("--project", "nowhere", "--agent", "claude", code=1)
         self.assertIn("There is no folder", output)
@@ -518,6 +755,13 @@ class InstallTest(unittest.TestCase):
         installed = self.home / ".own-your-code/bin" / PROGRAM.name
         self.uninstall(program=installed)
         self.assertEqual(self.content(), {})
+
+    def test_other_files_in_our_folder_stay(self):
+        # Somebody may have cloned our repository to this place.
+        file = self.write(".own-your-code/README.md", "a clone")
+        self.install("--agent", "claude,codex")
+        self.uninstall()
+        self.assertEqual([path for path in self.home.rglob("*") if path.is_file()], [file])
 
     def test_uninstall_works_without_our_config(self):
         self.install("--agent", "claude,copilot,kiro,codex,cursor,gemini")

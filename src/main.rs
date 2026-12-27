@@ -166,15 +166,12 @@ fn uninstall(target: Target) -> Result<(), String> {
 
 /// Shows the plan, asks, and does it.
 fn carry_out(plan: Plan, target: &Target) -> Result<(), String> {
+    for line in plan.lines() {
+        println!("{line}");
+    }
     if plan.steps.is_empty() {
         println!("Nothing to change.");
-    } else {
-        for line in plan.lines() {
-            println!("{line}");
-        }
-        if target.dry_run {
-            return Ok(());
-        }
+    } else if !target.dry_run {
         if !target.yes && !menu::ask("Go ahead?")? {
             println!("Nothing was changed.");
             return Ok(());

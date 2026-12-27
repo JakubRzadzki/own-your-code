@@ -281,6 +281,7 @@ impl Agent {
     pub fn is_found(&self) -> bool {
         self.programs.iter().any(|name| find_program(name).is_some())
             || self.folder().is_dir()
+            || self.moved_folder().is_some() // you say where it has to go only if you use it
             || self.also_found_by.is_some_and(something_starts_with)
     }
 }
