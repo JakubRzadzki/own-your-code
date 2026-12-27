@@ -49,7 +49,11 @@ jobs:
         run: $PROGRAM --version
       - name: It must run on every Linux, so without any library
         if: runner.os == 'Linux'
-        run: ldd "$PROGRAM" 2>&1 | grep -E 'statically linked|not a dynamic executable'
+        run: |
+          if readelf --dynamic "$PROGRAM" | grep NEEDED; then
+            echo "This program needs the libraries above."
+            exit 1
+          fi
       - name: It must run on a clean Windows, so without the C runtime
         if: runner.os == 'Windows'
         run: |

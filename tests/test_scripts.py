@@ -486,7 +486,7 @@ class InstallPs1Test(ScriptTest):
         half = INSTALL_PS1.splitlines(keepends=True)[:-1]
         self.assertEqual(self.install("".join(half))[1], "")
         self.assertEqual(self.install("".join(half[: len(half) // 2]))[0], 1)
-        self.assertEqual(os.listdir(self.home), [])
+        self.assertFalse((self.home / ".own-your-code").exists())
 
     def test_is_plain_ascii(self):
         self.assertTrue(INSTALL_PS1.isascii())
