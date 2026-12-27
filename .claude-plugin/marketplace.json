@@ -1,0 +1,14 @@
+{
+  "name": "own-your-code",
+  "description": "Understand AI-written code before you ship it.",
+  "owner": {
+    "name": "Jakub Rządzki"
+  },
+  "plugins": [
+    {
+      "name": "own-your-code",
+      "source": "./",
+      "description": "Plan first, explain it back, track what you still don't understand."
+    }
+  ]
+}

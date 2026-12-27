@@ -1,0 +1,18 @@
+{
+  "description": "Reminds you once before committing high-risk code you may not have explained yet.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/skills/explain-back/scripts/remind.sh\"",
+            "powershell": "python \"${env:CLAUDE_PLUGIN_ROOT}/skills/explain-back/scripts/remind.py\"; if ($LASTEXITCODE -eq 2) { exit 2 } else { exit 0 }",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

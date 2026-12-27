@@ -1,0 +1,44 @@
+---
+name: understanding-debt
+description: Keeps a private list of code that shipped before the developer fully understood it, and helps pay it off by rewriting it by hand. Use when the user says "understanding-debt", "log this as debt", "I'll understand this later", "what do I still not understand", or has time to practise coding without AI.
+license: MIT
+metadata:
+  plugin: own-your-code
+---
+
+# Understanding debt
+
+Shipping something half-understood is sometimes the right call. Forgetting about it is not. Reply in the language the user writes in.
+
+## Where it lives
+
+`.understanding/debt.md` in the repository root. It is a private note, so keep it out of git: before the first write, add `.understanding/` to the file printed by `git rev-parse --git-path info/exclude`, unless it is already there. Do not touch `.gitignore`. Never put secrets, credentials or customer data in the file.
+
+```markdown
+# Understanding debt
+
+- [ ] 2026-12-27 | medium | `jobs/load_costs.py:42 dedupe()` | why the window is ordered by ingest time
+- [x] 2026-12-10 | medium | `api/client.py:88 retry()` | what happens after the last retry (paid 2026-12-18)
+```
+
+## Add
+
+Write one line: date, risk, `file:line name`, and what exactly is unclear. "I don't get this file" is too vague; ask what the first confusing point is.
+
+High risk means it writes or deletes data, joins or deduplicates, handles money, permissions, secrets or personal data, changes infrastructure, or gives an agent a tool that can change something. Do not suggest logging that as debt. Suggest understanding it now, cutting it from the change, or asking for more time. If they ship it anyway, log it as `high`.
+
+## List
+
+Show open items, high risk first, then oldest first. Add one line: how many were opened and how many were paid in the last 30 days. If more were opened than paid, say so plainly: the pace is too high or the changes are too big.
+
+## Pay off
+
+For a practice session, about an hour, without AI writing code.
+
+1. Pick one item with them: high risk first, otherwise one that fits in the time.
+2. Give them the specification only: signature, input, output, edge cases, a small example. Do not show or quote the existing implementation.
+3. They write their version in `.understanding/practice/`. Until they say they are done, do not write code for them, not even a snippet. Answer questions about concepts and syntax in words. If they are stuck, give the next smallest hint.
+4. Compare both versions: differences in behaviour first, then clarity. Run both on the same input if possible. Say which one is better and why; it may be theirs.
+5. Ask them to explain the original unclear point in their own words. If it holds up, mark the item `[x]` with the date. If not, leave it open and sharpen the description.
+
+Do not replace the production code with the practice version unless they ask.

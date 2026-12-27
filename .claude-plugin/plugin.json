@@ -1,0 +1,12 @@
+{
+  "name": "own-your-code",
+  "version": "0.2.0",
+  "description": "Understand AI-written code before you ship it: plan first, explain it back, track what you still don't understand.",
+  "author": {
+    "name": "Jakub Rządzki",
+    "url": "https://github.com/JakubRzadzki"
+  },
+  "repository": "https://github.com/JakubRzadzki/own-your-code",
+  "license": "MIT",
+  "keywords": ["code-review", "learning", "agent-skills", "copilot", "kiro"]
+}
