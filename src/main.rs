@@ -2,6 +2,7 @@
 //! this computer, and it is the reminder that those agents call before every shell command.
 
 mod agents;
+mod command;
 mod config;
 mod files;
 mod install;
@@ -55,7 +56,8 @@ enum Command {
     /// Strict mode: commit without explaining, and write down why
     Skip {
         /// Why you commit code you did not explain
-        reason: String,
+        #[arg(required = true, allow_hyphen_values = true)]
+        reason: Vec<String>,
     },
 }
 
@@ -85,9 +87,9 @@ fn main() {
     }
     // Cursor can also run the hooks of Claude Code, but then it leaves out the word "hook".
     if arguments.is_empty() && !io::stdin().is_terminal() {
-        let input = reminder::read_input();
-        if input.contains(&b'{') {
-            exit(reminder::answer(&input));
+        let payload = reminder::read_input();
+        if payload.is_object() {
+            exit(reminder::answer(payload));
         }
     }
 
@@ -97,7 +99,7 @@ fn main() {
         Some(Command::Uninstall { target }) => uninstall(target),
         Some(Command::Status) => install::status(),
         Some(Command::Explained) => reminder::explained(),
-        Some(Command::Skip { reason }) => reminder::skip(&reason),
+        Some(Command::Skip { reason }) => reminder::skip(&reason.join(" ")),
     };
     if let Err(problem) = result {
         eprintln!("{problem}");

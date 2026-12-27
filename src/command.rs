@@ -1,0 +1,429 @@
+//! Reads a shell command before it runs: does it commit something, in which folder, and what?
+//!
+//! It takes the command apart like a shell, because "git commit" in a search, in a message or in a
+//! file that is being written is not a commit. It knows as much of sh and PowerShell as agents use.
+
+use std::iter::Peekable;
+use std::path::{Path, PathBuf};
+use std::str::Chars;
+
+use crate::config::home;
+use crate::risk::pattern;
+
+/// Everything in the repository, in the language of git.
+const EVERYTHING: &str = ":/";
+
+/// What a command is about to commit, besides what is staged already.
+pub struct Commit {
+    /// Where git runs. The paths in `added` start here.
+    pub folder: PathBuf,
+    /// What `git add` is about to stage.
+    pub added: Vec<String>,
+    /// `git commit -a` and `git add -u` take the changes in every file that git knows.
+    pub takes_tracked: bool,
+    /// `own-your-code explained && git commit ...` in one go. We see it before any of it runs.
+    pub is_answered: bool,
+}
+
+impl Commit {
+    /// None if the command commits nothing. `start` is the folder in which it begins.
+    /// Several commits in one command count as one, because the agent asks only once.
+    pub fn read(command: &str, start: &Path) -> Option<Commit> {
+        let mut folder = start.to_path_buf();
+        let mut left = Vec::new(); // the folders to come back to
+        let mut added = Vec::new(); // every path, and the folder it starts from
+        let mut takes_tracked = false;
+        let mut is_answered = false;
+        let mut is_new = false;
+        let mut commit = None;
+
+        for mut words in commands_in(command) {
+            match words[0].as_str() {
+                "(" => left.push(folder.clone()),
+                ")" | "popd" | "pop-location" => folder = left.pop().unwrap_or(folder),
+                "pushd" | "push-location" => {
+                    left.push(folder.clone());
+                    folder = go_to(&folder, &words);
+                }
+                "cd" | "chdir" | "sl" | "set-location" => folder = go_to(&folder, &words),
+                "own-your-code" => {
+                    is_answered |= words.iter().any(|word| word == "explained" || word == "skip");
+                }
+                "git" => {
+                    let place = take_own_options(&mut words, &folder);
+                    let (paths, is_all) = match words.get(1).map_or("", |word| word.as_str()) {
+                        "add" | "stage" => read_add(&words[2..]),
+                        "commit" if words.iter().any(|word| is_harmless(word)) => continue,
+                        "commit" => {
+                            commit.get_or_insert((place.clone(), is_answered));
+                            read_commit(&words[2..])
+                        }
+                        "init" | "clone" | "worktree" => {
+                            is_new = true;
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    takes_tracked |= is_all;
+                    added.extend(paths.into_iter().map(|path| (place.clone(), path)));
+                }
+                _ => {}
+            }
+        }
+
+        let (mut folder, is_answered) = commit?;
+        let is_known = folder.is_dir();
+        if !is_known {
+            // mkdir app && cd app && git init && ...: this repository does not exist yet.
+            if is_new {
+                return None;
+            }
+            // We cannot know what "$DIR" is. Most likely the agent is in that repository already.
+            folder = start.to_path_buf();
+        }
+        let added = added.into_iter().map(|(place, path)| {
+            // Only the shell knows what "$FILE" or {a,b}.py is.
+            if !is_known || path.contains(['$', '`', '{', '~']) {
+                EVERYTHING.to_string()
+            } else if path.starts_with(':') {
+                path
+            } else if place == folder {
+                path_from(&path).display().to_string()
+            } else {
+                place.join(path_from(&path)).display().to_string()
+            }
+        });
+        Some(Commit { added: added.collect(), folder, takes_tracked, is_answered })
+    }
+}
+
+/// Reads the words after `git add`: which paths, and does it take every file that git knows?
+fn read_add(words: &[String]) -> (Vec<String>, bool) {
+    if words.iter().any(|word| word == "-u" || word == "--update") {
+        return (Vec::new(), true);
+    }
+    let mut paths = without_options(words);
+    if paths.is_empty() {
+        paths.push(EVERYTHING.to_string()); // -A, or something rare like --pathspec-from-file
+    }
+    (paths, false)
+}
+
+/// Reads the words after `git commit`. `git commit a.py` takes a.py as it is now, staged or not.
+fn read_commit(words: &[String]) -> (Vec<String>, bool) {
+    // -a, also as part of -am. What follows m, F, C... in the same word is a value.
+    let takes_all = pattern("^-(-all$|[^-mFCctSu]*a)");
+    // After these the next word is a value, for example a message.
+    let has_value = pattern(
+        "^-([^-mFCctSu]*[mFCct]|-(message|file|author|date|template|trailer|cleanup|fixup|squash\
+         |reuse-message|reedit-message))$",
+    );
+    let mut others = Vec::new();
+    let mut is_value = false;
+    for word in words {
+        if !is_value {
+            others.push(word.clone());
+        }
+        is_value = !is_value && has_value.is_match(word);
+    }
+    let is_all = others.iter().any(|word| takes_all.is_match(word));
+    (without_options(&others), is_all)
+}
+
+/// With one of these options, `git commit` commits nothing.
+fn is_harmless(option: &str) -> bool {
+    ["-h", "--help", "--dry-run"].contains(&option)
+}
+
+fn without_options(words: &[String]) -> Vec<String> {
+    words.iter().filter(|word| !word.starts_with('-')).cloned().collect()
+}
+
+/// Takes the options of git itself away, so that words[1] is "add" or "commit". Returns the folder
+/// in which git runs, because one of them is -C.
+fn take_own_options(words: &mut Vec<String>, folder: &Path) -> PathBuf {
+    let mut folder = folder.to_path_buf();
+    while words.len() > 1 && words[1].starts_with('-') {
+        let option = words.remove(1);
+        let has_value = ["-C", "-c", "--git-dir", "--work-tree", "--namespace"];
+        if has_value.contains(&option.as_str()) && words.len() > 1 {
+            let value = words.remove(1);
+            if option == "-C" {
+                folder = go_to(&folder, &[option, value]);
+            }
+        }
+    }
+    folder
+}
+
+/// Where `cd target` ends up. `words` can have options as well, like `cd /d D:\work` or
+/// `Set-Location -Path work -ErrorAction Stop`.
+fn go_to(folder: &Path, words: &[String]) -> PathBuf {
+    let is_option = |word: &str| (word.starts_with('-') && word != "-") || word == "/d";
+    let target = words[1..].iter().find(|word| !is_option(word)).map_or("~", |word| word.as_str());
+    let home_variable = pattern(r"(?i)^(\$HOME\b|\$\{HOME\}|\$env:USERPROFILE\b|%USERPROFILE%)");
+    let target = home_variable.replace(target, "~");
+    match target.strip_prefix('~') {
+        Some(rest) => home().join(rest.trim_start_matches(['/', '\\'])),
+        None => folder.join(path_from(&target)),
+    }
+}
+
+/// On Windows, Git Bash writes C:/work as /c/work, and Cursor writes it as /C:/work.
+pub fn path_from(text: &str) -> PathBuf {
+    if cfg!(windows) {
+        pattern("^/([A-Za-z]):?(/|$)").replace(text, "$1:/").into_owned().into()
+    } else {
+        text.into()
+    }
+}
+
+/// Splits a text into commands, and every command into words: `cd "my app" && git add .` becomes
+/// [["cd", "my app"], ["git", "add", "."]]. A ( or a ) is a command of its own.
+fn commands_in(text: &str) -> Vec<Vec<String>> {
+    let mut splitter = Splitter::default();
+    splitter.read(&without_documents(text));
+    splitter.commands
+}
+
+/// Leaves out what is between <<EOF and EOF, and in PowerShell between @' and '@. That is the text
+/// of a file or a message, and it can contain every kind of quote.
+fn without_documents(text: &str) -> String {
+    let start = pattern(r#"(?:^|[^<])<<-?\s*["'\\]?([A-Za-z_]\w*)|@["']\s*$"#);
+    let shell = pattern(r"(^|[\s;&|(/])(ba|z|da)?sh(\s[^;&|]*)?<<");
+    let mut code = String::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        code += &format!("{line}\n");
+        for found in start.captures_iter(line) {
+            let is_end = |line: &str| match found.get(1) {
+                Some(word) => line.trim() == word.as_str(),
+                None => line.starts_with("'@") || line.starts_with("\"@"),
+            };
+            // `bash <<EOF` runs that text. And without an end it is something else, like 1 << n.
+            if shell.is_match(line) || !lines.clone().any(is_end) {
+                continue;
+            }
+            if let Some(end) = lines.find(|line| is_end(line)) {
+                code += &format!("{end}\n");
+            }
+        }
+    }
+    code
+}
+
+#[derive(Default)]
+struct Splitter {
+    commands: Vec<Vec<String>>,
+    /// The words of the command we are in.
+    words: Vec<String>,
+    /// The word we are in. None between two words, because "" is a word as well.
+    word: Option<String>,
+    /// The next word only says where the output goes, like in `> file`.
+    is_redirect: bool,
+}
+
+impl Splitter {
+    fn read(&mut self, text: &str) {
+        let mut letters = text.chars().peekable();
+        while let Some(letter) = letters.next() {
+            let next = letters.peek().copied().unwrap_or('\n');
+            match letter {
+                '"' | '\'' => self.read_quote(letter, &mut letters),
+                // After a \ or a ` these letters mean nothing special. Before all others the \ is
+                // part of a path on Windows.
+                '\\' | '`' if " \"'&|;()<>#$\n".contains(next) => {
+                    letters.next();
+                    if next != '\n' {
+                        self.add(next);
+                    }
+                }
+                '#' if self.word.is_none() => {
+                    while letters.next_if(|next| *next != '\n').is_some() {}
+                }
+                '&' if next == '>' => {} // `&> file` does not end the command, and 2>&1 neither
+                '<' | '>' => {
+                    // The 2 in 2>&1 is not a word.
+                    self.word
+                        .take_if(|word| word.chars().all(|letter| "0123456789*".contains(letter)));
+                    self.end_word();
+                    while letters.next_if(|next| "<>&-".contains(*next)).is_some() {}
+                    self.is_redirect = true;
+                }
+                '&' | '|' | ';' | '\n' => self.end_command(),
+                '(' | ')' => {
+                    self.end_command();
+                    self.commands.push(vec![letter.to_string()]);
+                }
+                // { git commit; } in sh, and if ($?) {git commit} in PowerShell
+                '{' if self.word.is_none() && self.words.is_empty() => {}
+                _ if letter.is_whitespace() => self.end_word(),
+                _ => self.add(letter),
+            }
+        }
+        self.end_command();
+    }
+
+    fn add(&mut self, letter: char) {
+        self.word.get_or_insert_default().push(letter);
+    }
+
+    /// Reads up to the end of a text in quotes, and adds it to the word.
+    fn read_quote(&mut self, quote: char, letters: &mut Peekable<Chars>) {
+        let word = self.word.get_or_insert_default();
+        // In '...' a \ is just a \, but in $'a\nb' there is a line break.
+        let is_special = quote == '\'' && word.ends_with('$');
+        if is_special {
+            word.pop();
+        }
+        let mut text = String::new();
+        while let Some(letter) = letters.next_if(|letter| *letter != quote) {
+            if letter != '\\' || (quote == '\'' && !is_special) {
+                text.push(letter);
+                continue;
+            }
+            match letters.next() {
+                Some('n') if is_special => text.push('\n'),
+                Some(next) if next == quote || next == '\\' => text.push(next),
+                Some(next) => text.extend([letter, next]),
+                None => {}
+            }
+        }
+        letters.next();
+        word.push_str(&text);
+        // "$(git commit)" runs, although it is in quotes.
+        if let Some(position) = text.find("$(")
+            && quote == '"'
+        {
+            self.commands.extend(commands_in(&text[position + 1..]));
+        }
+    }
+
+    fn end_word(&mut self) {
+        if let Some(word) = self.word.take() {
+            if !self.is_redirect {
+                self.words.push(word);
+            }
+            self.is_redirect = false;
+        }
+    }
+
+    fn end_command(&mut self) {
+        self.end_word();
+        self.is_redirect = false;
+        let mut words = std::mem::take(&mut self.words);
+        let prefixes = words.iter().take_while(|word| is_prefix(word)).count();
+        words.drain(..prefixes);
+        if is_runner(&words) {
+            let git = words.iter().position(|word| word == "git");
+            words.drain(..git.unwrap_or(0));
+        }
+        let Some(program) = words.first() else { return };
+        words[0] = name_of(program);
+        match script_in(&words) {
+            // In parentheses, because a `cd` in there counts only in there.
+            Some(script) => self.commands.extend(commands_in(&format!("({script})"))),
+            None => self.commands.push(words),
+        }
+    }
+}
+
+/// What can stand in front of a command: `sudo git commit`, `A=1 git commit`, `then git commit`,
+/// `timeout 60 git commit`, `$output = git commit`.
+fn is_prefix(word: &str) -> bool {
+    let known = [
+        "sudo", "env", "time", "timeout", "nohup", "nice", "command", "builtin", "exec", "xargs",
+        "wsl", "if", "then", "elif", "else", "do", "while", "until", "!",
+    ];
+    let is_number = word.starts_with(|letter: char| letter.is_ascii_digit());
+    known.contains(&word) || is_number || word.starts_with(['-', '$']) || word.contains('=')
+}
+
+/// `uv run git commit`, `poetry run git commit`, `direnv exec . git commit`: a tool of the project
+/// starts git. In a container, git would run in another repository.
+fn is_runner(words: &[String]) -> bool {
+    let is_container = |word: &str| ["docker", "podman", "kubectl"].contains(&word);
+    words.len() > 2 && (words[1] == "run" || words[1] == "exec") && !is_container(&words[0])
+}
+
+/// The program without its folder: "git" for "C:\Program Files\Git\bin\git.exe".
+fn name_of(program: &str) -> String {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program).to_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_string()
+}
+
+/// What another shell is told to run: bash -lc "...", powershell -Command "...", eval "...".
+fn script_in(words: &[String]) -> Option<String> {
+    let position = match words[0].as_str() {
+        "eval" | "invoke-expression" | "iex" => 0,
+        "sh" | "bash" | "zsh" | "dash" | "su" | "cmd" | "powershell" | "pwsh" => {
+            let option = pattern(r"(?i)^[-/]\w*c(ommand)?$");
+            words.iter().position(|word| option.is_match(word))?
+        }
+        _ => return None,
+    };
+    Some(words[position + 1..].join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn split(text: &str) -> Vec<String> {
+        commands_in(text).iter().map(|words| words.join("|")).collect()
+    }
+
+    #[test]
+    fn a_command_becomes_words() {
+        assert_eq!(split(r#"cd "my app" && git add ."#), ["cd|my app", "git|add|."]);
+        assert_eq!(split(r"cd my\ app; git commit -m 'a; b'"), ["cd|my app", "git|commit|-m|a; b"]);
+        assert_eq!(split(r"cd C:\work\app | git status"), [r"cd|C:\work\app", "git|status"]);
+        assert_eq!(split("git add a.py \\\n  b.py # and more\nls"), ["git|add|a.py|b.py", "ls"]);
+        assert_eq!(split(r#"echo "say \"hi\\" ; ls"#), [r#"echo|say "hi\"#, "ls"]);
+    }
+
+    #[test]
+    fn where_the_output_goes_does_not_count() {
+        assert_eq!(split("git add a 2>&1 > log.txt && ls &> x"), ["git|add|a", "ls"]);
+        assert_eq!(split("git commit -F - <<< 'a message' | cat"), ["git|commit|-F|-", "cat"]);
+    }
+
+    #[test]
+    fn a_program_is_known_by_its_name() {
+        for command in [
+            r#"& "C:\Program Files\Git\bin\git.exe" push"#,
+            "sudo -E /usr/bin/git push",
+            "A=1 git push",
+            "if true; then git push; fi",
+            "if ($?) { git push }",
+            "$output = git push",
+            "poetry run git push",
+            "conda run -n app git push",
+        ] {
+            assert!(split(command).iter().any(|found| found.starts_with("git|push")), "{command}");
+        }
+    }
+
+    #[test]
+    fn what_another_shell_runs_counts() {
+        assert_eq!(
+            split("bash -lc 'cd app && git push'; ls"),
+            ["(", "cd|app", "git|push", ")", "ls"]
+        );
+        assert_eq!(split("cmd /c \"git push\""), ["(", "git|push", ")"]);
+        assert_eq!(split("echo \"$(git push)\""), ["(", "git|push", ")", "echo|$(git push)"]);
+        assert_eq!(split(r"bash -c $'ls\ngit push'"), ["(", "ls", "git|push", ")"]);
+        assert_eq!(split("ssh server 'git push'"), ["ssh|server|git push"]);
+        assert_eq!(split("docker exec app git push"), ["docker|exec|app|git|push"]);
+    }
+
+    #[test]
+    fn the_text_of_a_file_or_message_is_left_out() {
+        let script = "cat > a.sh <<'EOF'\nit's \"\ngit push\nEOF\nls";
+        assert_eq!(split(script), ["cat", "eof", "ls"]);
+        let message = "git commit -m \"$(cat <<'EOF'\nSay \"hi\" && don't\nEOF\n)\" && ls";
+        assert_eq!(split(message).last().map(String::as_str), Some("ls"));
+        assert_eq!(split("git commit -m @'\ndon't\n'@; ls"), ["git|commit|-m|@\n@", "ls"]);
+        assert_eq!(split("bash <<EOF\ngit push\nEOF"), ["bash", "git|push", "eof"]);
+    }
+}

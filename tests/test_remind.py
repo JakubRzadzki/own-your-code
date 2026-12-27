@@ -113,6 +113,15 @@ class RemindTest(unittest.TestCase):
         self.write("job.py", 'db.execute("DELETE FROM a")\n')
         self.assertEqual(self.hook().returncode, 2)
 
+    def test_first_commit_after_staged_files_changed(self):
+        self.repo = self.repo / "new"
+        self.repo.mkdir()
+        self.git("init", "-q")
+        self.write("job.py", "x = 1\n")
+        self.git("add", "job.py")
+        self.write("job.py", RISKY)
+        self.assertEqual(self.hook("git add job.py && git commit -m x").returncode, 2)
+
     def test_follows_cd_and_git_c(self):
         self.write("job.py", 'db.execute("DELETE FROM a")\n')
         self.git("add", ".")
@@ -262,16 +271,78 @@ class RemindTest(unittest.TestCase):
         self.assertNotIn("other.py", result.stderr)
 
     def test_anything_unclear_means_every_file(self):
-        commands = ("git add *.py", "git add -A", "git add -u job.py", "git add $FILES")
+        commands = ("git add *.py", "git add -A", "git add $FILES", "git add {other,job}.py")
         for number, command in enumerate(commands):
             self.write("other.py", f'db.execute("DELETE FROM t{number}")\n')
             result = self.hook(f"{command} && git commit -m x")
             self.assertIn("other.py:1", result.stderr, command)
 
-    def test_commit_all_means_every_file(self):
-        for number, command in enumerate(("commit -am x", "commit --all -m x", 'commit -m "x" -a')):
+    def test_commit_all_means_every_file_that_git_knows(self):
+        self.write("other.py", "x = 1\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "other")
+        commands = ("commit -am x", "commit --all -m x", 'commit -m "x" -a', "add -u && git commit -m x")
+        for number, command in enumerate(commands):
             self.write("other.py", f'db.execute("DELETE FROM t{number}")\n')
-            self.assertEqual(self.hook(f"git {command}").returncode, 2, command)
+            self.write("scratch.py", f'db.execute("DELETE FROM t{number}")\n')
+            result = self.hook(f"git {command}")
+            self.assertIn("other.py:1", result.stderr, command)
+            self.assertNotIn("scratch.py", result.stderr, command)
+
+    def test_a_deleted_file_can_be_named(self):
+        self.write("old.py", "x = 1\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "old")
+        (self.repo / "old.py").unlink()
+        self.write("scratch.py", RISKY)
+        self.assertEqual(self.hook("git add old.py && git commit -m x").returncode, 0)
+
+    # Lines that are in the repository already
+
+    def test_a_merge_does_not_report_the_lines_of_the_other_branch(self):
+        self.write("a.py", "x = 1\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "1")
+        self.git("checkout", "-qb", "feature")
+        self.write("a.py", "x = 2\n")
+        self.git("commit", "-qam", "mine")
+        self.git("checkout", "-q", "-")
+        self.write("a.py", "x = 3\n")
+        self.write("billing.py", RISKY)
+        self.git("add", ".")
+        self.git("commit", "-qm", "of a colleague")
+        self.git("checkout", "-q", "feature")
+        self.git("merge", "-")
+        self.write("a.py", "x = 4\n")
+        for command in (COMMIT, "git add a.py && git commit --no-edit", "git commit -am merge"):
+            self.assertEqual(self.hook(command).returncode, 0, command)
+        self.write("a.py", "os.remove(path)\n")
+        result = self.hook()
+        self.assertIn("a.py:1", result.stderr)
+        self.assertNotIn("billing.py", result.stderr)
+
+    def test_a_moved_file_is_not_new(self):
+        self.write("job.py", RISKY)
+        self.git("add", ".")
+        self.git("commit", "-qm", "job")
+        (self.repo / "job.py").rename(self.repo / "moved.py")
+        self.assertEqual(self.hook("git add -A && git commit -m move").returncode, 0)
+
+    def test_a_line_that_moves_to_another_file_is_not_new(self):
+        self.write("job.py", RISKY + "x = 1\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "job")
+        self.write("job.py", "x = 1\n")
+        self.git("add", ".")
+        self.write("other.py", RISKY)
+        self.assertEqual(self.hook("git add job.py other.py && git commit -m x").returncode, 0)
+
+    def test_other_line_ends_are_not_new(self):
+        self.write("job.py", RISKY)
+        self.git("add", ".")
+        self.git("commit", "-qm", "job")
+        (self.repo / "job.py").write_bytes(RISKY.replace("\n", "\r\n").encode())
+        self.assertEqual(self.hook().returncode, 0)
 
     def test_words_in_the_message_are_not_commands(self):
         self.write("job.py", RISKY)
@@ -281,7 +352,13 @@ class RemindTest(unittest.TestCase):
     def test_searching_for_the_words_is_not_a_commit(self):
         self.write("job.py", RISKY)
         self.git("add", ".")
-        for command in ('grep -rn "git commit" .', "rg 'git commit' docs", 'echo "git commit"'):
+        for command in (
+            'grep -rn "git commit" .', "rg 'git commit' docs", 'echo "git commit"',
+            'rg "git add|git commit"', 'grep -c "git commit" job.py', "git --no-pager grep -n commit",
+            "git --no-pager log --grep commit", "git status  # before git commit",
+            'gh pr create --body "First run git commit"', "git commit --dry-run",
+            "cat > release.sh <<'EOF'\ngit commit -m release\nEOF\nchmod +x release.sh",
+        ):
             self.assertEqual(self.hook(command).returncode, 0, command)
         result = self.hook('grep "git commit" job.py; git commit -m x')
         self.assertEqual(result.returncode, 2)
@@ -290,6 +367,8 @@ class RemindTest(unittest.TestCase):
         for number, command in enumerate((
             'bash -c "git commit -m x"', "bash -lc 'git commit -m x'", '"git" commit -m x',
             'powershell -Command "git commit -m x"', 'cmd /c "git commit -m x"',
+            "bash <<'EOF'\ngit commit -m x\nEOF", 'eval "git commit -m x"',
+            "# don't forget\ngit commit -m \"it's\"", 'out="$(git commit -m x 2>&1)"',
         )):
             self.write("job.py", f'db.execute("DELETE FROM t{number}")\n')
             self.git("add", ".")
@@ -300,6 +379,26 @@ class RemindTest(unittest.TestCase):
         self.git("add", ".")
         for command in ("git commit-tree HEAD", "git commit-graph write"):
             self.assertEqual(self.hook(command).returncode, 0, command)
+
+    def test_other_ways_to_go_to_a_folder(self):
+        folder = self.home / "project"
+        folder.mkdir()
+        self.run_program(["git", "init", "-q"], cwd=folder)
+        for number, command in enumerate((
+            f'cd "$HOME/project" && {COMMIT}', f"cd ${{HOME}}/project; {COMMIT}",
+            f"bash -lc 'cd ~/project && {COMMIT}'", f"pushd ~/project && {COMMIT}",
+            f"Set-Location ~/project; {COMMIT}", f"cat > ~/x <<EOF\nit's\nEOF\ncd ~/project && {COMMIT}",
+        )):
+            (folder / "job.py").write_text(f'db.execute("DELETE FROM t{number}")\n', "utf-8")
+            result = self.hook(command, cwd=tempfile.gettempdir())
+            self.assertEqual(result.returncode, 2, command)
+
+    def test_gemini_and_kiro_name_the_folder_next_to_the_command(self):
+        for number, folder in enumerate(({"dir_path": self.repo.name}, {"cwd": str(self.repo)})):
+            self.write("job.py", f'db.execute("DELETE FROM t{number}")\n')
+            payload = {"tool_input": {"command": COMMIT, **folder}}
+            result = self.hook(payload=payload, cwd=self.repo.parent)
+            self.assertEqual(result.returncode, 2, folder)
 
     def test_a_folder_that_only_the_shell_knows(self):
         self.write("job.py", RISKY)
@@ -401,6 +500,17 @@ class RemindTest(unittest.TestCase):
         self.addCleanup(program.stdin.close)
         self.assertEqual(program.wait(timeout=10), 0)
 
+    def test_an_agent_that_never_closes_stdin_gets_its_answer_at_once(self):
+        self.write("job.py", RISKY)
+        payload = {"cwd": str(self.repo), "tool_input": {"command": COMMIT}}
+        program = subprocess.Popen(
+            REMIND, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.env
+        )
+        self.addCleanup(program.stdin.close)
+        program.stdin.write(json.dumps(payload).encode())
+        program.stdin.flush()
+        self.assertEqual(program.wait(timeout=10), 2)
+
     # Modes
 
     def test_your_own_mode_counts_in_every_project(self):
@@ -477,6 +587,24 @@ class RemindTest(unittest.TestCase):
         self.hook()
         self.assertEqual(self.run_program([PROGRAM, "skip", " "]).returncode, 1)
         self.assertEqual(self.hook().returncode, 2)
+
+    def test_a_reason_needs_no_quotes(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        self.hook()
+        self.run_program([PROGRAM, "skip", "-", "hotfix", "for", "today"])
+        self.assertEqual(self.hook().returncode, 0)
+        debt = (self.repo / ".understanding/debt.md").read_text("utf-8")
+        self.assertIn("explaining: - hotfix for today\n", debt)
+
+    def test_skip_works_when_the_list_cannot_be_written(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        (self.repo / ".understanding/debt.md").mkdir(parents=True)
+        self.hook()
+        result = self.run_program([PROGRAM, "skip", "hotfix"])
+        self.assertEqual((result.returncode, len(result.stdout.splitlines())), (0, 1))
+        self.assertEqual(self.hook().returncode, 0)
 
     def test_nothing_paused_is_not_an_error(self):
         for command in (["explained"], ["skip", "hotfix"]):

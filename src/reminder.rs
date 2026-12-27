@@ -1,7 +1,7 @@
 //! The reminder: called before every shell command of an agent, or by git before a commit.
 //! Whatever goes wrong here, the commit goes through.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -11,11 +11,11 @@ use std::time::Duration;
 use std::{panic, thread};
 
 use chrono::Local;
-use regex::{Match, Regex};
 use serde_json::{Value, json};
 
-use crate::config::{Config, Mode, home, short};
-use crate::risk::{Rules, pattern};
+use crate::command::{Commit, path_from};
+use crate::config::{Config, Mode, short};
+use crate::risk::Rules;
 
 const MAX_SHOWN: usize = 6;
 const DEBT: &str = ".understanding/debt.md";
@@ -46,30 +46,40 @@ pub fn hook(arguments: &[String]) -> i32 {
         let _ = writeln!(io::stderr(), "{}", pause.message);
         return 1;
     }
-    answer(&read_input())
+    answer(read_input())
 }
 
-/// Reads what the agent sends. Empty if nothing comes: some agents never close stdin, and then
-/// reading it never ends.
-pub fn read_input() -> Vec<u8> {
+/// Reads what the agent sends, as JSON. Null if nothing useful comes.
+pub fn read_input() -> Value {
     let (sender, receiver) = mpsc::channel();
     // Unlike thread::spawn, this does not panic if the system has no memory for a thread.
     let _ = thread::Builder::new().spawn(move || {
         let mut input = Vec::new();
-        let _ = io::stdin().read_to_end(&mut input);
-        let _ = sender.send(input);
+        let mut part = [0; 65536];
+        let mut payload = Value::Null;
+        // Not every agent closes stdin, so this stops as soon as the JSON is complete.
+        while payload.is_null() {
+            let size = io::stdin().read(&mut part).unwrap_or(0);
+            if size == 0 {
+                break;
+            }
+            input.extend_from_slice(&part[..size]);
+            if input.trim_ascii_end().ends_with(b"}") {
+                // Not everything is UTF-8, and Cursor on Windows puts byte order marks in front.
+                let text = String::from_utf8_lossy(&input);
+                let start = text.find('{').unwrap_or(0);
+                payload = serde_json::from_str(&text[start..]).unwrap_or_default();
+            }
+        }
+        let _ = sender.send(payload);
     });
     receiver.recv_timeout(Duration::from_secs(3)).unwrap_or_default()
 }
 
-/// Answers an agent that wants to run a command. `input` is its description of that, as JSON.
+/// Answers an agent that wants to run a command. `payload` is its description of that.
 /// Returns the exit code. It must be 0 unless a commit is really paused: Claude Code takes a 2
 /// as "stop" for every command.
-pub fn answer(input: &[u8]) -> i32 {
-    let input = String::from_utf8_lossy(input);
-    // Cursor on Windows puts byte order marks in front.
-    let payload: Result<Value, _> = serde_json::from_str(input.trim_start_matches('\u{feff}'));
-    let Ok(payload) = payload else { return 0 };
+pub fn answer(payload: Value) -> i32 {
     let caller = caller_of(&payload);
 
     match (caller, check_in_time(Some(payload))) {
@@ -156,7 +166,7 @@ fn before_agent_command(payload: &Value) -> Option<Pause> {
         return None;
     }
     let folder = folder_from(payload);
-    let commit = Commit::read(&command, &folder)?;
+    let commit = Commit::read(&command, &folder.join(own_folder_from(payload)))?;
     let repo = Repository::at(&commit.folder)?;
     let (mode, places) = check(&repo, &commit)?;
 
@@ -197,7 +207,8 @@ fn before_agent_command(payload: &Value) -> Option<Pause> {
 
 fn before_git_commit() -> Option<Pause> {
     let repo = Repository::at(Path::new("."))?;
-    let commit = Commit { folder: repo.root.clone(), scope: Scope::Staged, is_answered: false };
+    let folder = repo.root.clone();
+    let commit = Commit { folder, added: Vec::new(), takes_tracked: false, is_answered: false };
     let (mode, places) = check(&repo, &commit)?;
 
     let task = if mode == Mode::Strict {
@@ -241,178 +252,10 @@ fn folder_from(payload: &Value) -> PathBuf {
     path_from(folders.find(|folder| !folder.is_empty()).unwrap_or("."))
 }
 
-/// On Windows, Git Bash writes C:/work as /c/work, and Cursor writes it as /C:/work.
-fn path_from(text: &str) -> PathBuf {
-    if cfg!(windows) {
-        pattern("^/([A-Za-z]):?(/|$)").replace(text, "$1:/").into_owned().into()
-    } else {
-        text.into()
-    }
-}
-
-/// What the command says about the commit it is going to make.
-struct Commit {
-    /// Where it runs. Paths in the command start here.
-    folder: PathBuf,
-    scope: Scope,
-    /// `own-your-code explained && git commit ...` in one go. We see it before any of it runs.
-    is_answered: bool,
-}
-
-/// Which changes the commit is going to contain.
-enum Scope {
-    /// What is staged already.
-    Staged,
-    /// That, and what `git add` with these paths is about to stage.
-    Paths(Vec<String>),
-    /// Every change there is: the command stages something, and it is not certain what.
-    Everything,
-}
-
-impl Commit {
-    /// None if this command does not commit anything. `start` is where the agent stands.
-    fn read(command: &str, start: &Path) -> Option<Commit> {
-        let calls = git_call("commit");
-        let commit = calls.find_iter(command).find(|call| !is_only_text(command, call))?;
-        let before = &command[..commit.start()];
-        let folder = folder_of(before, commit.as_str(), start)?;
-        Some(Commit {
-            scope: scope_of(command, start, &folder).unwrap_or(Scope::Everything),
-            is_answered: pattern(r"own-your-code\S*\s+(explained|skip)\b").is_match(before),
-            folder,
-        })
-    }
-}
-
-/// grep "git commit" only looks for these words, but bash -c "git commit" runs them.
-fn is_only_text(command: &str, call: &Match) -> bool {
-    let before = &command[..call.start()];
-    let is_program = pattern(r#"^git(\.exe)?["']"#).is_match(call.as_str()); // "git" commit
-    let runs_it = pattern(r#"(?i)\s[-/]\w*c(ommand)?\s+["']$"#).is_match(before);
-    before.ends_with(['"', '\'']) && !is_program && !runs_it
-}
-
-/// Finds `git`, its own options, for example -C "my project", and then one of these subcommands.
-fn git_call(subcommands: &str) -> Regex {
-    let word = r#"(?:"[^"]*"|'[^']*'|\S)+"#;
-    let options = format!(r"(?:\s+-{word}(?:\s+{word})?)*");
-    // The end is there because `git commit-tree` is another command.
-    pattern(&format!(r#"\bgit(?:\.exe)?["']?{options}\s+({subcommands})(?:[^\w-]|$)"#))
-}
-
-/// The folder in which a git call runs: every `cd` before it counts, and then its own -C.
-/// None if the commit has nothing to do with a repository that exists now.
-fn folder_of(before: &str, call: &str, start: &Path) -> Option<PathBuf> {
-    let mut folder = start.to_path_buf();
-    // After << comes the text of a file. A `cd` in there is not for us.
-    let commands = before.split("<<").next()?;
-    for (text, move_to) in [(commands, r"(?:^|&&|;|\n)[\s(]*cd\s"), (call, r"\s-C\s")] {
-        for found in pattern(move_to).find_iter(text) {
-            let target =
-                words(&text[found.end()..]).and_then(|(words, _)| words.into_iter().next());
-            // cd my\ project
-            let target = target.unwrap_or_default().replace("\\ ", " ");
-            match target.strip_prefix('~') {
-                Some(rest) => folder = home().join(rest.trim_start_matches(['/', '\\'])),
-                None => folder.push(path_from(&target)),
-            }
-        }
-    }
-    if folder.is_dir() {
-        Some(folder)
-    } else if git_call("init|clone").is_match(before) {
-        // mkdir app && cd app && git init && ...
-        None
-    } else {
-        // We cannot know what "$DIR" is. Most likely the agent is in that repository already.
-        Some(start.to_path_buf())
-    }
-}
-
-/// None if it is not certain what the command stages. `folder` is where the commit runs.
-fn scope_of(command: &str, start: &Path, folder: &Path) -> Option<Scope> {
-    let calls = git_call("add|rm|mv|commit");
-    let mut paths = Vec::new();
-    let mut position = 0;
-    while let Some(call) = calls.captures_at(command, position) {
-        let name = call.get(1)?;
-        let (mut words, length) = words(&command[name.end()..])?;
-        position = name.end() + length;
-        if name.as_str() == "add" {
-            let whole = call.get(0)?;
-            if folder_of(&command[..whole.start()], whole.as_str(), start)? != folder {
-                return None;
-            }
-        } else if name.as_str() == "commit" {
-            // -a stages everything, also as part of -am. What follows m, F, C... is a value.
-            let all = pattern("^-(-all$|[^-mFCctSu]*a)");
-            if words.iter().any(|word| all.is_match(word)) {
-                return None;
-            }
-            // `git commit a.py -m x` takes a.py as it is now, staged or not.
-            words.retain(|word| !word.starts_with('-') && folder.join(word).exists());
-            if words.is_empty() {
-                continue;
-            }
-        } else {
-            return None;
-        }
-        paths.extend(plain_paths(words, folder)?);
-    }
-    Some(if paths.is_empty() { Scope::Staged } else { Scope::Paths(paths) })
-}
-
-/// These words, if all of them are plain names of files or folders that exist.
-fn plain_paths(words: Vec<String>, folder: &Path) -> Option<Vec<String>> {
-    // The shell or git can turn these into something else.
-    let special = ['$', '`', '*', '?', '[', '{', '(', '~', '\\', '\n'];
-    let mut paths = Vec::new();
-    for word in words {
-        if word == "--" {
-            continue;
-        }
-        let is_plain = word != "." && !word.starts_with('-') && !word.contains(special);
-        if !is_plain || !folder.join(&word).exists() {
-            return None;
-        }
-        paths.push(word);
-    }
-    if paths.is_empty() { None } else { Some(paths) }
-}
-
-/// Splits a command into words, up to the next `&&`, `;`, `|`, `)` or line break. Also returns how
-/// far it got. None if a quote is never closed.
-fn words(text: &str) -> Option<(Vec<String>, usize)> {
-    let mut words = vec![String::new()];
-    let mut quote = None;
-    let mut is_escaped = false;
-    let mut end = text.len();
-    for (position, letter) in text.char_indices() {
-        let word = words.last_mut()?;
-        if is_escaped {
-            is_escaped = false;
-            word.push(letter);
-        } else if quote == Some(letter) {
-            quote = None;
-        } else if quote != Some('\'') && (letter == '\\' || letter == '`') {
-            // \" in sh and `" in PowerShell do not end the text.
-            is_escaped = true;
-            word.push(letter);
-        } else if quote.is_some() {
-            word.push(letter);
-        } else if letter == '"' || letter == '\'' {
-            quote = Some(letter);
-        } else if "&|;)\n".contains(letter) {
-            end = position;
-            break;
-        } else if letter.is_whitespace() {
-            words.push(String::new());
-        } else {
-            word.push(letter);
-        }
-    }
-    words.retain(|word| !word.is_empty());
-    if quote.is_none() { Some((words, end)) } else { None }
+/// Gemini CLI and Kiro can run a command in another folder without a `cd`. Empty if they do not.
+fn own_folder_from(payload: &Value) -> PathBuf {
+    let keys = ["dir_path", "cwd", "working_dir"];
+    path_from(keys.iter().find_map(|key| payload["tool_input"][key].as_str()).unwrap_or_default())
 }
 
 /// The repository, and our two files in its .git folder. There they are never committed and never
@@ -503,18 +346,34 @@ struct Risks {
 
 impl Risks {
     fn find(repo: &Repository, commit: &Commit, rules: &Rules) -> Option<Risks> {
-        // If git cannot make sense of the paths in the command, look at everything.
-        let lines = changed_lines(repo, &commit.folder, &commit.scope)
-            .or_else(|| changed_lines(repo, &commit.folder, &Scope::Everything))?;
+        // In a merge, the lines of the other branch are in the repository already.
+        let merged = diff(&repo.root, "HEAD...MERGE_HEAD", &[]).unwrap_or_default();
+        let merged: HashSet<_> = merged.iter().map(|line| (&line.path, &line.text)).collect();
+        let mut risky = Vec::new();
+        let mut known = HashSet::new();
+        // How many more times a line is added than removed. If that is 0, it has only moved, for
+        // example with its file, or it has other line ends now.
+        let mut balance: HashMap<String, i32> = HashMap::new();
+        for line in changed_lines(repo, commit)? {
+            let Some(label) = rules.risk_of(&line.path, &line.text) else { continue };
+            let text = line.text.trim_end().to_string();
+            // False if it was in there already.
+            let is_new = known.insert((line.path.clone(), text.clone(), line.is_added));
+            if is_new && !merged.contains(&(&line.path, &line.text)) {
+                *balance.entry(text).or_default() += if line.is_added { 1 } else { -1 };
+                risky.push((line, label));
+            }
+        }
+
         let seen = read(&repo.seen).ok()?;
         let mut seen: HashSet<String> = seen.split_whitespace().map(String::from).collect();
-
         let mut risks = Risks::default();
         let mut listed = HashSet::new();
-        for line in lines {
-            let Some(label) = rules.risk_of(&line.path, &line.text) else { continue };
+        for (line, label) in risky {
+            if balance[line.text.trim_end()] == 0 {
+                continue;
+            }
             let hash = hash(&format!("{}\0{}", line.path, line.text.trim()));
-            // False if it was in there already.
             if !seen.insert(hash.clone()) {
                 continue;
             }
@@ -561,31 +420,38 @@ struct Line {
     path: String,
     number: usize,
     text: String,
+    is_added: bool,
 }
 
-fn changed_lines(repo: &Repository, folder: &Path, scope: &Scope) -> Option<Vec<Line>> {
-    match scope {
-        Scope::Staged => diff(&repo.root, "--cached", &[]),
-        Scope::Paths(paths) => {
-            // First the files as they are now, because these lines have the right numbers.
-            let mut lines = working_tree(repo, folder, paths)?;
-            lines.extend(diff(&repo.root, "--cached", &[])?);
-            Some(lines)
-        }
-        Scope::Everything => working_tree(repo, &repo.root, &[]),
+/// Every line that the commit changes, and some of them twice.
+fn changed_lines(repo: &Repository, commit: &Commit) -> Option<Vec<Line>> {
+    let folder = &commit.folder;
+    let mut lines = Vec::new();
+    if commit.takes_tracked || !commit.added.is_empty() {
+        // Without a path, git compares every file that it knows.
+        let paths = if commit.takes_tracked { &[][..] } else { &commit.added[..] };
+        // First the files as they are now, because these lines have the right numbers. A new
+        // repository has no HEAD yet. If git still reports an error, `git add` will do that too.
+        let now = diff(folder, "HEAD", paths).or_else(|| diff(folder, "-p", paths));
+        lines.extend(now.unwrap_or_default());
+        lines.extend(new_files(repo, commit).unwrap_or_default());
     }
+    lines.extend(diff(folder, "--cached", &[])?);
+    Some(lines)
 }
 
-/// Every change since the last commit, staged or not. Without paths it is the whole repository.
-fn working_tree(repo: &Repository, folder: &Path, paths: &[String]) -> Option<Vec<Line>> {
-    // A new repository has no HEAD yet.
-    let mut lines = diff(folder, "HEAD", paths).or_else(|| diff(folder, "--cached", paths))?;
-
-    let untracked = "ls-files --others --exclude-standard --full-name -z --";
-    for name in git(folder, untracked, paths)?.split('\0') {
+/// The lines of files that git does not know yet and that `git add` is about to stage.
+fn new_files(repo: &Repository, commit: &Commit) -> Option<Vec<Line>> {
+    let mut lines = Vec::new();
+    if commit.added.is_empty() {
+        return Some(lines);
+    }
+    let question = "ls-files --others --exclude-standard --full-name -z --";
+    let names = git(&commit.folder, question, &commit.added)?;
+    for name in names.split('\0') {
         let file = repo.root.join(name);
-        // Big files and files with zero bytes are data, not code.
-        if !fs::metadata(&file).is_ok_and(|file| file.is_file() && file.len() < 500_000) {
+        // Big files and files with zero bytes are data, not code. A link is only a path.
+        if !fs::symlink_metadata(&file).is_ok_and(|file| file.is_file() && file.len() < 500_000) {
             continue;
         }
         let content = fs::read(&file).unwrap_or_default();
@@ -593,7 +459,8 @@ fn working_tree(repo: &Repository, folder: &Path, paths: &[String]) -> Option<Ve
             continue;
         }
         for (index, text) in String::from_utf8_lossy(&content).lines().enumerate() {
-            lines.push(Line { path: name.to_string(), number: index + 1, text: text.to_string() });
+            let (path, text) = (name.to_string(), text.to_string());
+            lines.push(Line { path, number: index + 1, text, is_added: true });
         }
     }
     Some(lines)
@@ -603,7 +470,8 @@ fn working_tree(repo: &Repository, folder: &Path, paths: &[String]) -> Option<Ve
 fn diff(folder: &Path, since: &str, paths: &[String]) -> Option<Vec<Line>> {
     // Every one of these can be different in the user's own git settings.
     let options = "--unified=0 --no-color --no-ext-diff --no-textconv \
-                   --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --";
+                   --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --find-renames \
+                   --no-relative --submodule=short --";
     let mut lines = Vec::new();
     let mut path = String::new();
     let mut number = 0;
@@ -618,14 +486,15 @@ fn diff(folder: &Path, since: &str, paths: &[String]) -> Option<Vec<Line>> {
             number = new.split([',', ' ']).next()?.parse().ok()?;
             in_hunk = true;
         } else if in_hunk && line.starts_with(['+', '-']) {
-            lines.push(Line { path: path.clone(), number, text: line[1..].to_string() });
-            if line.starts_with('+') {
+            let is_added = line.starts_with('+');
+            lines.push(Line { path: path.clone(), number, text: line[1..].to_string(), is_added });
+            if is_added {
                 number += 1;
             }
         } else if line.starts_with("--- ") || line.starts_with("+++ ") {
-            // Names with strange characters are in quotes. A deleted file has /dev/null as its new
-            // name and keeps the old one here.
-            let name = line[4..].trim().trim_matches('"');
+            // Names with strange characters are in quotes, and after a space comes a tab. A deleted
+            // file has /dev/null as its new name and keeps the old one here.
+            let name = line[4..].trim_end_matches('\t').trim_matches('"');
             if let Some(name) = name.strip_prefix("a/").or(name.strip_prefix("b/")) {
                 path = name.to_string();
             }
@@ -660,9 +529,14 @@ pub fn skip(reason: &str) -> Result<(), String> {
             "- [ ] {today} | high | `{place}` | {label}, committed without explaining: {reason}\n"
         );
     }
-    add_debt(&repo, &items)?;
+    let written = add_debt(&repo, &items);
     mark_as_seen(&repo, &paused)?;
-    println!("Wrote to {DEBT}: {}. The commit can go through now.", count(&paused));
+    // A list that cannot be written must not keep the commit paused.
+    let written = match written {
+        Ok(()) => format!("Wrote to {DEBT}: {}", count(&paused)),
+        Err(problem) => format!("The reason is not written down. {problem}"),
+    };
+    println!("{written}. The commit can go through now.");
     Ok(())
 }
 

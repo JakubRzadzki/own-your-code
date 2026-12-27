@@ -156,9 +156,10 @@ Add `.own-your-code.json` to the repository. Everything in it is optional.
 ## Limits
 
 - The reminder recognises risky code by patterns. It misses some and sometimes flags harmless lines.
+- It looks just before a command runs, so it cannot see a file that the same command writes and commits.
 - If the reminder itself breaks, the commit goes through. It must never stop you from working.
 - Nothing here can prove that you understood something. An agent can also ignore a skill, and you can skip every question.
-- The reminder is tested with the real Claude Code, Copilot, Codex and Gemini CLI, on Linux, macOS and Windows, again every week. Kiro and Cursor need an account, so for them it only follows the documentation.
+- The reminder is tested with the real Claude Code, Copilot CLI, Codex and Gemini CLI, on Linux, macOS and Windows, again every week. For Kiro, Cursor and Copilot in VS Code it only follows their documentation.
 - It needs Claude Code 2.1.157, Kiro CLI 3 or Kiro IDE 1.0.182, or anything newer. In Cursor it works in the desktop app; the `grok` command is reported to skip it.
 
 ## Work on it
