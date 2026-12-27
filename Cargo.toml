@@ -10,11 +10,14 @@ license = "MIT"
 publish = false
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
-
-[dev-dependencies]
-serde_json = "1"
+regex = "1"
+# preserve_order keeps other people's settings files in their order,
+# arbitrary_precision keeps their numbers exactly as written.
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
 
 [profile.release]
 strip = true
 lto = true
+# Do not add panic = "abort": the reminder must survive its own bugs (see reminder.rs).

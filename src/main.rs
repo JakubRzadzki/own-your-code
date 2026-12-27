@@ -1,39 +1,24 @@
 //! One program with two jobs. It installs the skills and the commit reminder for the AI agents on
 //! this computer, and it is the reminder that those agents call before every shell command.
 
-use std::path::PathBuf;
+mod config;
+mod reminder;
+mod risk;
+
+use std::io::{self, IsTerminal};
 use std::process::exit;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(
-    version,
-    about = "Understand AI-written code before you ship it.",
-    after_help = "Run it without a command to get the menu."
-)]
+#[command(version, about = "Understand AI-written code before you ship it.")]
 struct Cli {
     #[command(subcommand)]
-    command: Option<Command>,
+    command: Command,
 }
 
-#[derive(Debug, Subcommand)]
+#[derive(Subcommand)]
 enum Command {
-    /// Install the skills and the commit reminder
-    Install {
-        #[command(flatten)]
-        target: Target,
-        /// How strict the reminder is
-        #[arg(long, value_enum, conflicts_with = "project")]
-        mode: Option<Mode>,
-    },
-    /// Remove them again
-    Uninstall {
-        #[command(flatten)]
-        target: Target,
-    },
-    /// Show what is installed, where, and how strict it is
-    Status,
     /// Strict mode: the paused code has been explained
     Explained,
     /// Strict mode: commit without explaining, and write down why
@@ -43,45 +28,34 @@ enum Command {
     },
 }
 
-/// What install and uninstall have in common.
-#[derive(Args, Debug)]
-struct Target {
-    /// Agents, separated by commas: claude, copilot, kiro, codex, cursor, gemini, opencode
-    #[arg(long, value_name = "AGENTS", value_delimiter = ',')]
-    agent: Vec<String>,
-    /// Only the skills, in this repository, for everyone who clones it
-    #[arg(long, value_name = "FOLDER")]
-    project: Option<PathBuf>,
-    /// Show what would change, and stop
-    #[arg(long)]
-    dry_run: bool,
-    /// Do not ask before changing anything
-    #[arg(long, short)]
-    yes: bool,
-}
-
-/// How strict the reminder is.
-#[derive(Clone, Copy, Debug, ValueEnum)]
-enum Mode {
-    /// Pauses a risky commit once
-    Remind,
-    /// Keeps it paused until you explain it or say why not
-    Strict,
-    /// Skills only
-    Quiet,
-}
-
 fn main() {
-    let missing = match Cli::parse().command {
-        None => "The menu".to_string(),
-        Some(command) => format!("{command:?}"),
+    // Before clap, because clap ends with code 2 when it does not know an argument,
+    // and to every agent code 2 means "stop this command".
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if arguments.first().is_some_and(|first| first == "hook") {
+        exit(reminder::hook(&arguments[1..]));
+    }
+    // Cursor can also run the hooks of Claude Code, but then it leaves out the word "hook".
+    if arguments.is_empty() && !io::stdin().is_terminal() {
+        let input = reminder::read_input();
+        if input.contains(&b'{') {
+            exit(reminder::answer(&input));
+        }
+    }
+
+    let result = match Cli::parse().command {
+        Command::Explained => reminder::explained(),
+        Command::Skip { reason } => reminder::skip(&reason),
     };
-    eprintln!("{missing} is not written yet.");
-    exit(1);
+    if let Err(problem) = result {
+        eprintln!("{problem}");
+        exit(1);
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use clap::CommandFactory;
     use serde_json::Value;
 
     /// The program and the plugin are released together.
@@ -94,7 +68,6 @@ mod tests {
 
     #[test]
     fn the_commands_are_well_formed() {
-        use clap::CommandFactory;
         super::Cli::command().debug_assert();
     }
 }

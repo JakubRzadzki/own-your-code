@@ -1,51 +1,68 @@
-"""Tests for the commit reminder. Run: python -m unittest discover tests
+"""Tests for the commit reminder. Run: cargo build && python -m unittest discover tests
 
-They only talk to the reminder through stdin and exit codes, so they can check any
-implementation. Give the command with an absolute path:
+They only talk to the program through stdin, its output and its exit codes, so they can check any
+other build too. Give the command with an absolute path:
 
-    REMIND_CMD="$PWD/target/debug/own-your-code hook" python -m unittest discover tests
+    REMIND_CMD="$PWD/target/release/own-your-code hook" python -m unittest discover tests
 """
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "plugin/skills/explain-back/scripts"
-OTHER = shlex.split(os.environ.get("REMIND_CMD", "").replace("\\", "/"))
-REMIND = OTHER or [sys.executable, str(SCRIPTS / "remind.py")]
+NAME = "own-your-code.exe" if os.name == "nt" else "own-your-code"
+ROOT = Path(__file__).resolve().parents[1]
+README = ROOT / "README.md"
+BUILT = ROOT / "target/debug" / NAME
+REMIND = shlex.split(os.environ.get("REMIND_CMD", "").replace("\\", "/")) or [str(BUILT), "hook"]
+REMIND_IN_SH = " ".join(shlex.quote(part.replace("\\", "/")) for part in REMIND)
+PROGRAM = REMIND[0]
 COMMIT = "git add . && git commit -m x"
+RISKY = 'db.execute("DELETE FROM a")\n'
 
 
 class RemindTest(unittest.TestCase):
     def setUp(self):
         self.repo = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.repo, ignore_errors=True)
+        # An empty home folder, so that your own settings cannot change the result.
+        self.home = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
+        self.env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home)}
         self.git("init", "-q")
         self.git("config", "user.email", "test@example.com")
         self.git("config", "user.name", "Test")
         self.git("commit", "-q", "--allow-empty", "-m", "start")
 
+    def run_program(self, command, **options):
+        options = {"cwd": self.repo, "encoding": "utf-8", **options}
+        return subprocess.run(command, capture_output=True, env=self.env, **options)
+
     def git(self, *args):
-        return subprocess.run(["git", *args], cwd=self.repo, capture_output=True, text=True)
+        return self.run_program(["git", *args])
 
     def write(self, path, text):
         file = self.repo / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text, "utf-8")
 
-    def hook(self, command=COMMIT, payload=None, runner=None, cwd=None):
+    def hook(self, command=COMMIT, payload=None, cwd=None):
         payload = payload or {"tool_name": "Bash", "tool_input": {"command": command}}
-        return subprocess.run(
-            runner or REMIND,
-            input=json.dumps({"cwd": str(cwd or self.repo), **payload}),
-            capture_output=True, text=True, cwd=tempfile.gettempdir(),
-        )
+        text = json.dumps({"cwd": str(cwd or self.repo), **payload})
+        return self.run_program(REMIND, input=text, cwd=tempfile.gettempdir())
+
+    def set_mode(self, mode):
+        """What the installer writes into the home folder."""
+        file = self.home / ".own-your-code/config.json"
+        file.parent.mkdir(exist_ok=True)
+        file.write_text(json.dumps({"mode": mode}), "utf-8")
 
     def test_pauses_once_and_then_lets_the_commit_through(self):
         self.write("job.py", 'df.write.mode("append").saveAsTable("costs")\n')
@@ -114,9 +131,9 @@ class RemindTest(unittest.TestCase):
         self.assertIn("game/score.py:1 marked as high risk in this project", result.stderr)
         self.assertNotIn("legacy", result.stderr)
 
-    def test_can_be_turned_off(self):
-        self.write("job.py", 'db.execute("DELETE FROM a")\n')
-        self.write(".own-your-code.json", '{"remind": false}')
+    def test_a_project_can_turn_it_off(self):
+        self.write("job.py", RISKY)
+        self.write(".own-your-code.json", '{"mode": "quiet"}')
         self.assertEqual(self.hook().returncode, 0)
 
     def test_understands_payloads_of_other_agents(self):
@@ -139,8 +156,7 @@ class RemindTest(unittest.TestCase):
         self.write(".own-your-code.json", "{not json")
         self.assertEqual(self.hook().returncode, 0)
         self.assertEqual(self.hook(cwd="/does/not/exist").returncode, 0)
-        broken = subprocess.run(REMIND, input="not json", text=True)
-        self.assertEqual(broken.returncode, 0)
+        self.assertEqual(self.run_program(REMIND, input="not json").returncode, 0)
 
     def test_names_with_spaces_and_accents(self):
         self.write("moje pliki/koszty zażółć.py", 'db.execute("DELETE FROM a")\n')
@@ -162,39 +178,358 @@ class RemindTest(unittest.TestCase):
         self.write("job.py", 'db.execute("DELETE FROM claude")\n')
         self.assertEqual(self.hook(payload=claude_format).stdout, "")
 
-    @unittest.skipIf(os.name == "nt" or OTHER, "only for remind.sh")
-    def test_shell_wrapper(self):
-        wrapper = ["sh", str(SCRIPTS / "remind.sh")]
-        self.write("job.py", 'db.execute("DELETE FROM a")\n')
-        self.assertEqual(self.hook("ls", runner=wrapper).returncode, 0)
-        self.assertEqual(self.hook(runner=wrapper).returncode, 2)
-
-    @unittest.skipIf(os.name == "nt" or OTHER, "only for remind.sh")
-    def test_shell_wrapper_without_python_lets_everything_through(self):
-        self.write("job.py", 'db.execute("DELETE FROM a")\n')
-        tools = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tools)
-        for tool in ("cat", "dirname", "git"):
-            (tools / tool).symlink_to(shutil.which(tool))
-        result = subprocess.run(
-            [shutil.which("sh"), str(SCRIPTS / "remind.sh")],
-            input=json.dumps({"cwd": str(self.repo), "tool_input": {"command": COMMIT}}),
-            text=True, capture_output=True, env={"PATH": str(tools)},
-        )
-        self.assertEqual(result.returncode, 0)
-
     def test_as_a_real_git_hook(self):
+        # The one from the README.
+        script = re.search(r"```sh\n(.*?)```", README.read_text("utf-8"), re.DOTALL)[1]
+        installed = '"$HOME/.own-your-code/bin/own-your-code" hook'
+        self.assertIn(installed, script)
         hook = self.repo / ".git/hooks/pre-commit"
         hook.parent.mkdir(exist_ok=True)
-        command = " ".join(shlex.quote(part.replace("\\", "/")) for part in REMIND)
-        hook.write_text(f"#!/bin/sh\nexec {command} --git\n", "utf-8")
+        hook.write_text(script.replace(installed, REMIND_IN_SH), "utf-8", newline="\n")
         hook.chmod(0o755)
-        self.write("job.py", 'db.execute("DELETE FROM a")\n')
+        self.write("job.py", RISKY)
         self.git("add", ".")
         first = self.git("commit", "-m", "x")
         self.assertEqual(first.returncode, 1)
         self.assertIn("job.py:1", first.stderr)
         self.assertEqual(self.git("commit", "-m", "x").returncode, 0)
+
+        # Without the program it must not stop anybody.
+        hook.write_text(script, "utf-8", newline="\n")
+        self.write("job.py", RISKY * 2)
+        self.assertEqual(self.git("commit", "-a", "-m", "y").returncode, 0)
+
+    # Which files belong to the commit?
+
+    def test_a_named_file_is_reported_and_other_files_are_not(self):
+        self.write("job.py", RISKY)
+        self.write("other.py", RISKY)
+        result = self.hook("git add job.py && git commit -m x")
+        self.assertIn("job.py:1", result.stderr)
+        self.assertNotIn("other.py", result.stderr)
+
+    def test_a_file_that_was_left_out_is_reported_when_its_turn_comes(self):
+        self.write("job.py", RISKY)
+        self.write("other.py", RISKY)
+        self.hook("git add job.py && git commit -m x")
+        self.assertIn("other.py:1", self.hook("git add other.py && git commit -m x").stderr)
+
+    def test_a_named_file_comes_on_top_of_what_is_staged(self):
+        self.write("job.py", RISKY)
+        self.write("staged.py", RISKY)
+        self.git("add", "staged.py")
+        result = self.hook("git add job.py && git commit -m x")
+        self.assertIn("job.py:1", result.stderr)
+        self.assertIn("staged.py:1", result.stderr)
+
+    def test_a_named_folder(self):
+        self.write("jobs/load.py", RISKY)
+        self.write("other.py", RISKY)
+        result = self.hook("git add jobs && git commit -m x")
+        self.assertIn("jobs/load.py:1", result.stderr)
+        self.assertNotIn("other.py", result.stderr)
+
+    def test_a_named_file_with_a_space(self):
+        self.write("moje pliki/a.py", RISKY)
+        self.write("other.py", RISKY)
+        result = self.hook('git add "moje pliki/a.py" && git commit -m x')
+        self.assertIn("moje pliki/a.py:1", result.stderr)
+        self.assertNotIn("other.py", result.stderr)
+
+    def test_a_name_starts_in_the_folder_of_the_command(self):
+        self.write("sub/a.py", RISKY)
+        self.write("a.py", RISKY)
+        result = self.hook("cd sub && git add a.py && git commit -m x")
+        self.assertIn("- sub/a.py:1", result.stderr)
+        self.assertNotIn("- a.py", result.stderr)
+
+    def test_a_folder_with_a_space(self):
+        self.write("a.py", RISKY)
+        moves = ('cd "my project"', "cd my\\ project", "(cd 'my project'", "ls; cd 'my project'")
+        for number, move in enumerate(moves):
+            self.write("my project/a.py", f'db.execute("DELETE FROM t{number}")\n')
+            result = self.hook(f"{move} && git add a.py && git commit -m x")
+            self.assertIn("- my project/a.py:1", result.stderr, move)
+
+    def test_a_file_named_after_commit(self):
+        self.write("job.py", "x = 1\n")
+        self.write("other.py", RISKY)
+        self.git("add", "job.py")
+        self.git("commit", "-qm", "job")
+        self.write("job.py", RISKY)
+        result = self.hook("git commit job.py -m x")
+        self.assertIn("job.py:1", result.stderr)
+        self.assertNotIn("other.py", result.stderr)
+
+    def test_anything_unclear_means_every_file(self):
+        commands = ("git add *.py", "git add -A", "git add -u job.py", "git add $FILES")
+        for number, command in enumerate(commands):
+            self.write("other.py", f'db.execute("DELETE FROM t{number}")\n')
+            result = self.hook(f"{command} && git commit -m x")
+            self.assertIn("other.py:1", result.stderr, command)
+
+    def test_commit_all_means_every_file(self):
+        for number, command in enumerate(("commit -am x", "commit --all -m x", 'commit -m "x" -a')):
+            self.write("other.py", f'db.execute("DELETE FROM t{number}")\n')
+            self.assertEqual(self.hook(f"git {command}").returncode, 2, command)
+
+    def test_words_in_the_message_are_not_commands(self):
+        self.write("job.py", RISKY)
+        for message in ("feat: add login", "use rm -a", "explain git add"):
+            self.assertEqual(self.hook(f'git commit -m "{message}"').returncode, 0, message)
+
+    def test_searching_for_the_words_is_not_a_commit(self):
+        self.write("job.py", RISKY)
+        self.git("add", ".")
+        for command in ('grep -rn "git commit" .', "rg 'git commit' docs", 'echo "git commit"'):
+            self.assertEqual(self.hook(command).returncode, 0, command)
+        result = self.hook('grep "git commit" job.py; git commit -m x')
+        self.assertEqual(result.returncode, 2)
+
+    def test_a_commit_in_another_shell_is_a_commit(self):
+        for number, command in enumerate((
+            'bash -c "git commit -m x"', "bash -lc 'git commit -m x'", '"git" commit -m x',
+            'powershell -Command "git commit -m x"', 'cmd /c "git commit -m x"',
+        )):
+            self.write("job.py", f'db.execute("DELETE FROM t{number}")\n')
+            self.git("add", ".")
+            self.assertEqual(self.hook(command).returncode, 2, command)
+
+    def test_similar_commands_are_not_a_commit(self):
+        self.write("job.py", RISKY)
+        self.git("add", ".")
+        for command in ("git commit-tree HEAD", "git commit-graph write"):
+            self.assertEqual(self.hook(command).returncode, 0, command)
+
+    def test_a_folder_that_only_the_shell_knows(self):
+        self.write("job.py", RISKY)
+        self.assertEqual(self.hook(f'cd "$PROJECT" && {COMMIT}').returncode, 2)
+
+    def test_a_new_repository_somewhere_else_is_not_this_one(self):
+        self.write("job.py", RISKY)
+        self.assertEqual(self.hook(f"mkdir app && cd app && git init && {COMMIT}").returncode, 0)
+
+    # What agents send and what they want to hear
+
+    def test_powershell_separates_commands_with_a_semicolon(self):
+        command = {"command": "git add . ; git commit -m x"}
+        payloads = [
+            {"tool_name": "PowerShell", "tool_input": command},
+            {"toolName": "powershell", "toolArgs": command},
+        ]
+        for number, payload in enumerate(payloads):
+            self.write("job.py", f'db.execute("DELETE FROM t{number}")\n')
+            self.assertEqual(self.hook(payload=payload).returncode, 2, payload)
+
+    def test_ignores_byte_order_marks(self):
+        payload = json.dumps({"cwd": str(self.repo), "tool_input": {"command": COMMIT}})
+        for number, marks in enumerate(("\ufeff", "\ufeff\ufeff")):
+            self.write("job.py", f'db.execute("DELETE FROM t{number}")\n')
+            self.assertEqual(self.run_program(REMIND, input=marks + payload).returncode, 2)
+
+    def test_reads_a_command_that_is_not_valid_utf_8(self):
+        self.write("job.py", RISKY)
+        payload = {"cwd": str(self.repo), "tool_input": {"command": f"{COMMIT} -m MESSAGE"}}
+        broken = json.dumps(payload).encode().replace(b"MESSAGE", b"\xbf\xf3\xb3w")
+        self.assertEqual(self.run_program(REMIND, input=broken, encoding=None).returncode, 2)
+
+    def test_ignores_arguments_it_does_not_know(self):
+        result = self.run_program([*REMIND, "--new", "option"], input="{}")
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+
+    def cursor(self, command, **changes):
+        event = {"hook_event_name": "beforeShellExecution", "command": command, **changes}
+        result = self.hook(payload=event)
+        self.assertEqual(result.returncode, 0)
+        return json.loads(result.stdout)
+
+    def test_cursor_gets_its_answer_on_stdout(self):
+        self.write("job.py", RISKY)
+        answer = self.cursor(COMMIT)
+        self.assertEqual(answer["permission"], "deny")
+        self.assertIn("job.py:1", answer["user_message"])
+        self.assertIn("job.py:1", answer["agent_message"])
+
+    def test_cursor_gets_an_empty_answer_when_there_is_nothing_to_say(self):
+        self.assertEqual(self.cursor("ls"), {})
+        self.assertEqual(self.cursor(COMMIT), {})
+
+    def test_cursor_gets_an_empty_answer_after_an_error(self):
+        self.write("job.py", RISKY)
+        self.write(".own-your-code.json", "{not json")
+        self.assertEqual(self.cursor(COMMIT), {})
+
+    def test_cursor_can_leave_the_folder_empty(self):
+        self.write("job.py", RISKY)
+        answer = self.cursor(COMMIT, cwd="", workspace_roots=[str(self.repo)])
+        self.assertEqual(answer["permission"], "deny")
+
+    def test_cursor_can_use_the_format_of_claude_code(self):
+        self.write("job.py", RISKY)
+        payload = {
+            "hook_event_name": "preToolUse",
+            "cursor_version": "2.0",
+            "tool_input": {"command": COMMIT},
+        }
+        answer = json.loads(self.hook(payload=payload).stdout)
+        self.assertEqual(answer["permission"], "deny")
+
+    def test_cursor_can_leave_out_the_word_hook(self):
+        # From a hook of Claude Code it takes the "command", but not the "args".
+        self.write("job.py", RISKY)
+        payload = {"cursor_version": "2.0", "cwd": str(self.repo), "tool_input": {"command": COMMIT}}
+        result = self.run_program([PROGRAM], input=json.dumps(payload))
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(json.loads(result.stdout)["permission"], "deny")
+
+    # Whatever goes wrong, the commit goes through
+
+    def test_a_file_that_cannot_be_written_never_blocks(self):
+        self.write("job.py", RISKY)
+        (self.repo / ".git/own-your-code-seen").mkdir()
+        for mode in ("remind", "strict"):
+            self.set_mode(mode)
+            self.assertEqual(self.hook().returncode, 0, mode)
+
+    def test_a_missing_git_never_blocks(self):
+        self.write("job.py", RISKY)
+        self.env["PATH"] = str(self.home)
+        self.assertEqual(self.hook().returncode, 0)
+
+    def test_an_agent_that_never_closes_stdin_does_not_wait_forever(self):
+        program = subprocess.Popen(REMIND, stdin=subprocess.PIPE, env=self.env)
+        self.addCleanup(program.stdin.close)
+        self.assertEqual(program.wait(timeout=10), 0)
+
+    # Modes
+
+    def test_your_own_mode_counts_in_every_project(self):
+        self.write("job.py", RISKY)
+        self.set_mode("quiet")
+        self.assertEqual(self.hook().returncode, 0)
+        self.set_mode("remind")
+        self.assertEqual(self.hook().returncode, 2)
+
+    def test_the_mode_of_the_project_wins(self):
+        self.write("job.py", RISKY)
+        self.set_mode("quiet")
+        self.write(".own-your-code.json", '{"mode": "remind"}')
+        self.assertEqual(self.hook().returncode, 2)
+
+    def test_an_unknown_mode_in_the_project_does_not_count(self):
+        self.write("job.py", RISKY)
+        self.set_mode("quiet")
+        self.write(".own-your-code.json", '{"mode": "loud"}')
+        self.assertEqual(self.hook().returncode, 0)
+
+    # Strict mode
+
+    def test_strict_keeps_the_commit_paused(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        self.assertEqual(self.hook().returncode, 2)
+        self.assertEqual(self.hook().returncode, 2)
+
+    def test_strict_shows_both_commands(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        lines = self.hook().stderr.splitlines()
+        self.assertIn("~/.own-your-code/bin/own-your-code explained", lines)
+        self.assertIn('~/.own-your-code/bin/own-your-code skip "their reason"', lines)
+
+    def test_strict_lets_an_explained_commit_through(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        self.hook()
+        result = self.run_program([PROGRAM, "explained"])
+        self.assertEqual((result.returncode, len(result.stdout.splitlines())), (0, 1))
+        self.assertEqual(self.hook().returncode, 0)
+
+    def test_strict_lets_a_skipped_commit_through(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        self.hook()
+        result = self.run_program([PROGRAM, "skip", "hotfix for the demo"])
+        self.assertEqual((result.returncode, len(result.stdout.splitlines())), (0, 1))
+        self.assertEqual(self.hook().returncode, 0)
+
+    def test_skip_writes_the_reason_down(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        self.hook()
+        self.run_program([PROGRAM, "skip", "hotfix\nfor | the demo"])
+        self.assertEqual(
+            (self.repo / ".understanding/debt.md").read_text("utf-8"),
+            f"# Understanding debt\n\n- [ ] {date.today()} | high | `job.py:1` | "
+            "writes or deletes data, committed without explaining: hotfix for / the demo\n",
+        )
+
+    def test_git_does_not_see_the_debt(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        self.hook()
+        self.run_program([PROGRAM, "skip", "hotfix"])
+        self.assertEqual(self.git("status", "--porcelain").stdout, "?? job.py\n")
+
+    def test_skip_needs_a_reason(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        self.hook()
+        self.assertEqual(self.run_program([PROGRAM, "skip", " "]).returncode, 1)
+        self.assertEqual(self.hook().returncode, 2)
+
+    def test_nothing_paused_is_not_an_error(self):
+        for command in (["explained"], ["skip", "hotfix"]):
+            result = self.run_program([PROGRAM, *command])
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("Nothing is paused", result.stdout)
+
+    def test_strict_pauses_again_for_a_new_risky_line(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        self.hook()
+        self.run_program([PROGRAM, "explained"])
+        self.write("job.py", RISKY + "os.remove(path)\n")
+        self.assertIn("job.py:2", self.hook().stderr)
+
+    def test_strict_accepts_the_answer_and_the_commit_in_one_command(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        self.hook()
+        for answer in ("explained", 'skip "hotfix"'):
+            command = f"~/.own-your-code/bin/own-your-code {answer} && {COMMIT}"
+            self.assertEqual(self.hook(command).returncode, 0, answer)
+
+    def test_strict_checks_the_lines_when_the_answer_comes_in_the_same_command(self):
+        self.set_mode("strict")
+        command = f"~/.own-your-code/bin/own-your-code explained && {COMMIT}"
+        self.write("job.py", RISKY)
+        self.assertEqual(self.hook(command).returncode, 2, "never paused before")
+        self.write("job.py", RISKY + "os.remove(path)\n")
+        self.assertEqual(self.hook(command).returncode, 2, "a new line")
+
+    @unittest.skipUnless(shutil.which("sh"), "needs sh")
+    def test_strict_the_command_in_the_message_works_from_another_folder(self):
+        self.set_mode("strict")
+        (self.home / ".own-your-code/bin").mkdir()
+        shutil.copy(PROGRAM, self.home / ".own-your-code/bin")
+        self.write("job.py", RISKY)
+        self.git("add", ".")
+        outside = tempfile.gettempdir()
+        commit = f'git -C "{self.repo.as_posix()}" commit -m x'
+        message = self.hook(commit, cwd=outside).stderr
+        command = next(line for line in message.splitlines() if line.endswith(" explained"))
+        self.run_program(["sh", "-c", command], cwd=outside)
+        self.assertEqual(self.hook(commit, cwd=outside).returncode, 0)
+
+    def test_strict_as_a_git_hook(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        self.git("add", ".")
+        self.assertEqual(self.run_program([*REMIND, "--git"]).returncode, 1)
+        self.assertEqual(self.run_program([*REMIND, "--git"]).returncode, 1)
+        self.run_program([PROGRAM, "explained"])
+        self.assertEqual(self.run_program([*REMIND, "--git"]).returncode, 0)
 
 
 if __name__ == "__main__":
