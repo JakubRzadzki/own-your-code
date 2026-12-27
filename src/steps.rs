@@ -152,8 +152,8 @@ impl Step {
 fn original(agent: &Agent, file: &Path) -> PathBuf {
     // An agent can have two such files, for example with CODEX_HOME. So the name also depends on
     // the path.
-    let path = file.display().to_string();
-    originals().join(format!("{}-{}.json", agent.id, files::hash(path.as_bytes())))
+    let hash = files::hash(short(file).as_bytes());
+    originals().join(format!("{}-{hash}.json", agent.id))
 }
 
 fn add_hook(agent: &Agent, file: &Path) -> Result<(), String> {

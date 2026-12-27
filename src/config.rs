@@ -49,6 +49,9 @@ impl Mode {
 
 /// What config.json holds. The hooks read the mode from here, so changing it does not change the
 /// hooks themselves: Codex asks to approve a hook again after every change.
+///
+/// In the file, paths start with "~". So the list is still right when the home directory gets
+/// another name, for example on a new computer.
 #[derive(Clone, Default)]
 pub struct Config {
     pub mode: Mode,
@@ -75,23 +78,22 @@ impl Config {
         let table = |key: &str| -> BTreeMap<PathBuf, String> {
             let items = json[key].as_object().cloned().unwrap_or_default();
             let text = |value: Value| value.as_str().unwrap_or_default().to_string();
-            items.into_iter().map(|(path, value)| (path.into(), text(value))).collect()
+            items.into_iter().map(|(path, value)| (long(&path), text(value))).collect()
         };
         Some(Config {
             mode: json["mode"].as_str().and_then(Mode::from_name).unwrap_or_default(),
             agents: list("agents").into_iter().collect(),
             files: table("files"),
             hooks: table("hooks"),
-            created: list("created").into_iter().map(PathBuf::from).collect(),
+            created: list("created").iter().map(|folder| long(folder)).collect(),
         })
     }
 
     pub fn to_text(&self) -> String {
-        // JSON can only hold paths that are Unicode.
         let table = |paths: &BTreeMap<PathBuf, String>| -> Value {
-            paths.iter().filter_map(|(path, text)| Some((path.to_str()?, text.as_str()))).collect()
+            paths.iter().map(|(path, text)| (short(path), text.as_str())).collect()
         };
-        let created: Vec<&str> = self.created.iter().filter_map(|folder| folder.to_str()).collect();
+        let created: Vec<String> = self.created.iter().map(|folder| short(folder)).collect();
         let json = json!({
             "mode": self.mode.name(),
             "agents": self.agents,
@@ -151,10 +153,18 @@ pub fn program() -> PathBuf {
     our_folder().join("bin").join(format!("own-your-code{}", std::env::consts::EXE_SUFFIX))
 }
 
-/// A path for people: ~/.kiro/hooks instead of /home/jakub/.kiro/hooks.
+/// A path for people and for config.json: ~/.kiro/hooks instead of /home/jakub/.kiro/hooks.
 pub fn short(path: &Path) -> String {
     match path.strip_prefix(home()) {
         Ok(rest) => Path::new("~").join(rest).display().to_string(),
         Err(_) => path.display().to_string(),
+    }
+}
+
+/// The path that `short` made shorter.
+fn long(text: &str) -> PathBuf {
+    match Path::new(text).strip_prefix("~") {
+        Ok(rest) => home().join(rest),
+        Err(_) => PathBuf::from(text),
     }
 }

@@ -280,6 +280,23 @@ class InstallTest(unittest.TestCase):
         self.uninstall()  # without the variables
         self.assertEqual(self.content(), {})
 
+    def test_a_home_folder_that_moved_keeps_its_installation(self):
+        # For example on a new computer, where the user has another name.
+        for path, event in SHARED_FILES.values():
+            self.write(path, shared_file(event))
+        before = {str(Path(path).relative_to(self.home)) for path in self.everything()}
+        self.install("--agent", "claude,copilot,kiro,codex,cursor,gemini")
+        self.home = self.home.rename(self.folder / "new home")
+        self.env |= {"HOME": str(self.home), "USERPROFILE": str(self.home)}
+
+        self.assertNotIn("stays as it is", self.install())
+        self.assertNotIn("Not up to date", self.run_program("status"))
+        self.uninstall()
+        after = {str(Path(path).relative_to(self.home)) for path in self.everything()}
+        self.assertEqual(after, before)
+        for path, event in SHARED_FILES.values():
+            self.assertEqual((self.home / path).read_bytes(), shared_file(event))
+
     def test_two_folders_of_the_same_agent_can_both_have_it(self):
         # Some people have one folder for work and one for themselves.
         work = {"CLAUDE_CONFIG_DIR": str(self.home / "work"), "CODEX_HOME": str(self.home / "work")}
@@ -772,6 +789,13 @@ class InstallTest(unittest.TestCase):
         self.install("--agent", "claude,codex")
         self.uninstall()
         self.assertEqual([path for path in self.home.rglob("*") if path.is_file()], [file])
+
+    def test_uninstall_also_deletes_the_programs_that_updates_left(self):
+        # On Windows install.ps1 cannot delete the old program while a hook runs.
+        self.install("--agent", "kiro")
+        self.write(".own-your-code/bin/own-your-code.old.x1y2.exe", "old")
+        self.uninstall()
+        self.assertEqual(self.everything(), {})
 
     def test_uninstall_works_without_our_config(self):
         self.install("--agent", "claude,copilot,kiro,codex,cursor,gemini")

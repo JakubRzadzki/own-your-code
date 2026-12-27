@@ -331,17 +331,24 @@ impl Draft {
     /// Plans to remove our own folder. Only what we put there, because it may also be a clone of
     /// our repository.
     fn remove_program(&mut self) {
+        let bin = our_folder().join("bin");
         let mut files = files_in(&originals());
         for file in [config_file(), program()] {
             files.push(files::temporary(&file));
             files.push(file);
         }
         files.retain(|file| file.exists());
+        // On Windows an update may leave own-your-code.old.x1y2.exe, because a hook was using it.
+        for file in files_in(&bin) {
+            let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            if name.starts_with("own-your-code.old.") {
+                files.push(file);
+            }
+        }
         if files.is_empty() {
             return;
         }
         self.delete(&our_folder(), files);
-        let bin = our_folder().join("bin");
         self.plan.empty_folders.extend([originals(), bin.clone(), our_folder()]);
         let path = env::var_os("PATH").unwrap_or_default();
         if env::split_paths(&path).any(|folder| folder == bin) {
