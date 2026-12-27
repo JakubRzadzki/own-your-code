@@ -1,0 +1,20 @@
+[package]
+name = "own-your-code"
+version = "0.3.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Understand AI-written code before you ship it: installs the skills and the commit reminder for your AI agents."
+authors = ["Jakub Rządzki"]
+repository = "https://github.com/JakubRzadzki/own-your-code"
+license = "MIT"
+publish = false
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[profile.release]
+strip = true
+lto = true

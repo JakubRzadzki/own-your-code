@@ -14,7 +14,7 @@ import shutil
 import sys
 from pathlib import Path
 
-SKILLS = Path(__file__).resolve().parent / "skills"
+SKILLS = Path(__file__).resolve().parent / "plugin/skills"
 
 # agent: (folder in your home directory, folder in a repository)
 TARGETS = {

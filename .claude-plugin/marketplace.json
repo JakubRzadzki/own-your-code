@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "own-your-code",
-      "source": "./",
+      "source": "./plugin",
       "description": "Plan first, explain it back, track what you still don't understand."
     }
   ]

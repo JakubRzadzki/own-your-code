@@ -71,7 +71,7 @@ npx skills add JakubRzadzki/own-your-code
 
 ```sh
 #!/bin/sh
-exec python3 /path/to/own-your-code/skills/explain-back/scripts/remind.py --git
+exec python3 /path/to/own-your-code/plugin/skills/explain-back/scripts/remind.py --git
 ```
 
 ## Settings for a project
@@ -93,7 +93,7 @@ Add `.own-your-code.json` to the repository. Everything in it is optional.
 
 ```bash
 python -m unittest discover tests     # the reminder
-claude plugin eval . --runs 1         # the skills, on a real model, counts towards your usage
+claude plugin eval plugin --runs 1    # the skills, on a real model, counts towards your usage
 ```
 
 ## Limits

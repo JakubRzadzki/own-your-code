@@ -16,7 +16,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parents[1] / "skills/explain-back/scripts"
+SCRIPTS = Path(__file__).resolve().parents[1] / "plugin/skills/explain-back/scripts"
 OTHER = shlex.split(os.environ.get("REMIND_CMD", "").replace("\\", "/"))
 REMIND = OTHER or [sys.executable, str(SCRIPTS / "remind.py")]
 COMMIT = "git add . && git commit -m x"
