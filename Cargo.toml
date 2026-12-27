@@ -12,6 +12,7 @@ publish = false
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
+include_dir = "0.7"
 regex = "1"
 # preserve_order keeps other people's settings files in their order,
 # arbitrary_precision keeps their numbers exactly as written.

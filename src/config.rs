@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// How strict the reminder is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, ValueEnum)]
@@ -25,6 +25,23 @@ impl Mode {
             "strict" => Some(Mode::Strict),
             "quiet" => Some(Mode::Quiet),
             _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Remind => "remind",
+            Mode::Strict => "strict",
+            Mode::Quiet => "quiet",
+        }
+    }
+
+    /// The explanation in the menu and in `status`.
+    pub fn meaning(self) -> &'static str {
+        match self {
+            Mode::Remind => "pauses a risky commit once",
+            Mode::Strict => "keeps it paused until you explain it or say why not",
+            Mode::Quiet => "skills only",
         }
     }
 }
@@ -55,6 +72,16 @@ impl Config {
             created: texts("created").into_iter().map(PathBuf::from).collect(),
         })
     }
+
+    pub fn to_text(&self) -> String {
+        let created: Vec<&str> = self.created.iter().filter_map(|folder| folder.to_str()).collect();
+        let json = json!({
+            "mode": self.mode.name(),
+            "agents": self.agents,
+            "created": created,
+        });
+        format!("{json:#}\n")
+    }
 }
 
 /// The home directory. Empty if there is none. steps.rs refuses to go on then.
@@ -68,6 +95,17 @@ pub fn our_folder() -> PathBuf {
 
 pub fn config_file() -> PathBuf {
     our_folder().join("config.json")
+}
+
+/// Files of other programs as they were before we first changed them. Not next to the originals,
+/// because some agents read every file in their folder.
+pub fn originals() -> PathBuf {
+    our_folder().join("originals")
+}
+
+/// Where the program is copied, and where all hooks point.
+pub fn program() -> PathBuf {
+    our_folder().join("bin").join(format!("own-your-code{}", std::env::consts::EXE_SUFFIX))
 }
 
 /// A path for people: ~/.kiro/hooks instead of /home/jakub/.kiro/hooks.

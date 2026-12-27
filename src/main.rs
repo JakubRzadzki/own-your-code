@@ -1,24 +1,54 @@
 //! One program with two jobs. It installs the skills and the commit reminder for the AI agents on
 //! this computer, and it is the reminder that those agents call before every shell command.
 
+mod agents;
 mod config;
+mod files;
+mod install;
+mod json_file;
 mod reminder;
 mod risk;
+mod steps;
 
 use std::io::{self, IsTerminal};
+use std::path::PathBuf;
 use std::process::exit;
 
-use clap::{Parser, Subcommand};
+use clap::builder::PossibleValuesParser;
+use clap::{Args, Parser, Subcommand};
+
+use agents::{AGENTS, Agent};
+use config::{Config, Mode};
+use steps::Plan;
 
 #[derive(Parser)]
-#[command(version, about = "Understand AI-written code before you ship it.")]
+#[command(
+    version,
+    about = "Understand AI-written code before you ship it.",
+    arg_required_else_help = true
+)]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Install the skills and the commit reminder
+    Install {
+        #[command(flatten)]
+        target: Target,
+        /// How strict the reminder is
+        #[arg(long, value_enum, conflicts_with = "project")]
+        mode: Option<Mode>,
+    },
+    /// Remove them again
+    Uninstall {
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Show what is installed, where, and how strict it is
+    Status,
     /// Strict mode: the paused code has been explained
     Explained,
     /// Strict mode: commit without explaining, and write down why
@@ -26,6 +56,23 @@ enum Command {
         /// Why you commit code you did not explain
         reason: String,
     },
+}
+
+/// What install and uninstall have in common.
+#[derive(Args)]
+struct Target {
+    /// Which agents, separated by commas
+    #[arg(long, value_name = "AGENTS", value_delimiter = ',', value_parser = agent_names())]
+    agent: Vec<String>,
+    /// Only the skills, in this repository, for everyone who clones it
+    #[arg(long, value_name = "FOLDER")]
+    project: Option<PathBuf>,
+    /// Show what would change, and stop
+    #[arg(long)]
+    dry_run: bool,
+    /// Do not ask before changing anything
+    #[arg(long, short)]
+    yes: bool,
 }
 
 fn main() {
@@ -44,13 +91,97 @@ fn main() {
     }
 
     let result = match Cli::parse().command {
-        Command::Explained => reminder::explained(),
-        Command::Skip { reason } => reminder::skip(&reason),
+        None => Err("Which command? See --help.".into()),
+        Some(Command::Install { target, mode }) => install(target, mode),
+        Some(Command::Uninstall { target }) => uninstall(target),
+        Some(Command::Status) => install::status(),
+        Some(Command::Explained) => reminder::explained(),
+        Some(Command::Skip { reason }) => reminder::skip(&reason),
     };
     if let Err(problem) = result {
         eprintln!("{problem}");
         exit(1);
     }
+}
+
+fn agent_names() -> PossibleValuesParser {
+    PossibleValuesParser::new(AGENTS.iter().map(|agent| agent.id))
+}
+
+impl Target {
+    fn names(&self, agent: &Agent) -> bool {
+        self.agent.iter().any(|name| name == agent.id)
+    }
+}
+
+/// Adds the agents from --agent to those that are installed. Without --agent it keeps what is
+/// installed, or the first time takes every agent on this computer.
+fn install(target: Target, mode: Option<Mode>) -> Result<(), String> {
+    let installed = match &target.project {
+        Some(folder) => install::installed_in(folder),
+        None => install::installed(),
+    };
+    let mut agents: Vec<&'static Agent> =
+        AGENTS.iter().filter(|agent| installed.contains(agent) || target.names(agent)).collect();
+    if agents.is_empty() {
+        agents = install::found();
+    }
+    if agents.is_empty() {
+        return Err("No agent was found on this computer. Name yours with --agent.".into());
+    }
+    let mode = mode.or(Config::load().map(|config| config.mode)).unwrap_or_default();
+    let plan = match &target.project {
+        Some(folder) => install::for_project(folder, &agents)?,
+        None => install::for_home(&agents, mode)?,
+    };
+    carry_out(plan, &target)
+}
+
+/// Removes the agents from --agent, or everything.
+fn uninstall(target: Target) -> Result<(), String> {
+    let everything = target.agent.is_empty();
+    let plan = match &target.project {
+        Some(folder) => {
+            // Several agents share a folder there, and nobody knows which of them use it.
+            let folders: Vec<&str> = AGENTS
+                .iter()
+                .filter(|agent| everything || target.names(agent))
+                .map(|agent| agent.project_skills)
+                .collect();
+            let mut agents = install::installed_in(folder);
+            agents.retain(|agent| !folders.contains(&agent.project_skills));
+            install::for_project(folder, &agents)?
+        }
+        None => {
+            let mut agents = install::installed();
+            agents.retain(|agent| !everything && !target.names(agent));
+            install::for_home(&agents, Config::load().unwrap_or_default().mode)?
+        }
+    };
+    carry_out(plan, &target)
+}
+
+/// Shows the plan, asks, and does it.
+fn carry_out(plan: Plan, target: &Target) -> Result<(), String> {
+    if plan.steps.is_empty() {
+        println!("Nothing to change.");
+    } else {
+        for line in plan.lines() {
+            println!("{line}");
+        }
+        if target.dry_run {
+            return Ok(());
+        }
+        if !target.yes {
+            return Err("Add --yes to go ahead, or --dry-run to only look.".into());
+        }
+        plan.run()?;
+        println!("Done.");
+    }
+    for note in &plan.notes {
+        println!("\n{note}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
