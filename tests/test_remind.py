@@ -90,7 +90,8 @@ class RemindTest(unittest.TestCase):
         self.assertEqual(self.hook("git commit -m x").returncode, 2)
 
     def test_first_commit_in_a_new_repository(self):
-        shutil.rmtree(self.repo / ".git")
+        self.repo = self.repo / "new"
+        self.repo.mkdir()
         self.git("init", "-q")
         self.write("job.py", 'db.execute("DELETE FROM a")\n')
         self.assertEqual(self.hook().returncode, 2)
