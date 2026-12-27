@@ -49,12 +49,13 @@ Turn these five into questions about this exact code:
 Rules:
 
 - High risk: use every question that applies. Medium: 1, 2 and 4. Low: no questions.
-- At most 5 questions in total, highest risk first. If the user says "quick" or mentions a deadline: at most 3, high risk only.
+- At most 5 questions in total, highest risk first.
+- If the user says "quick" or mentions a deadline: at most 3, high risk only. Skip 4 and 5; how they would notice a failure and why it is built this way can wait. Each question is about what one risky step does to real values: a write, a delete, a join, a deduplication, a sum or a permission check.
 - Make them concrete, with real names and values. Not "is it idempotent?" but "`load_costs` appends. The scheduler retries it for 2026-12-01. What is in the table afterwards?" Not "is it thread-safe?" but "Two users buy the last ticket in the same second. What does each of them see?"
 - Aim at the places where the code is really weak or surprising.
-- Do not hint at the answers, and do not reveal a bug you spotted yet.
+- Do not hint at the answers, and do not reveal a bug you spotted yet. Describe a situation from the outside and ask for the outcome. Never name the failure, point at the weak line or mention a safer way. Not "How would you notice that a customer was charged twice?" but "What would tell you tomorrow that today's charges are right?" Not "Why are these two writes separate?" but "The process dies halfway through. What is in the database?"
 
-**Then stop and wait for the answers.** Do not answer your own questions in the same message.
+**Then stop and wait for the answers.** In the same message, do not answer your own questions, do not offer to skip them, and do not mention that you spotted something.
 
 If the user skips the questions or asks you to commit anyway, tell them about every bug you spotted before you do anything else. A bug must never ship just because the quiz was skipped.
 
