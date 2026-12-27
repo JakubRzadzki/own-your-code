@@ -177,4 +177,8 @@ jobs:
         run: irm https://raw.githubusercontent.com/JakubRzadzki/own-your-code/main/install.ps1 | iex
       - name: It must be the version of this release
         run: ~/.own-your-code/bin/own-your-code --version | grep -Fx "own-your-code ${GITHUB_REF_NAME#v}"
+      - run: ~/.own-your-code/bin/own-your-code install --agent claude,kiro,gemini --yes
       - run: ~/.own-your-code/bin/own-your-code status
+      - run: ~/.own-your-code/bin/own-your-code uninstall --yes
+      - name: Nothing may be left
+        run: "[ ! -e ~/.own-your-code ] && [ ! -e ~/.kiro ] && [ ! -e ~/.gemini ]"

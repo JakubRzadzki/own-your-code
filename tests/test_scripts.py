@@ -537,7 +537,8 @@ class RealReleaseTest(unittest.TestCase):
         self.assertEqual(status.count(" installed"), 7)
         self.assertNotIn("Not up to date", status)
         self.check([program, "uninstall", "--yes"])
-        self.assertEqual(os.listdir(self.home), [])
+        left = [name for name in os.listdir(self.home) if name != "AppData"]  # PowerShell makes it
+        self.assertEqual(left, [])
 
 
 if __name__ == "__main__":
