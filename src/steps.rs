@@ -183,10 +183,12 @@ fn without_hook(agent: &Agent, file: &Path) -> Result<Option<String>, String> {
     let Some(text) = files::read(file)? else { return Ok(None) };
     match files::read(&original(agent, file))? {
         // If it is a link now, only the link would go, and our hook would stay in the file behind it.
-        Some(original) if original.is_empty() && !file.is_symlink() => {
-            if json_file::same_without_hook("{}", &text, &hook) {
-                return Ok(None);
-            }
+        Some(original)
+            if original.is_empty()
+                && !file.is_symlink()
+                && json_file::same_without_hook("{}", &text, &hook) =>
+        {
+            return Ok(None);
         }
         // Nobody else has changed it since, so it gets back every space it had.
         Some(original) if json_file::same_without_hook(&original, &text, &hook) => {
