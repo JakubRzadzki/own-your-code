@@ -47,7 +47,7 @@ impl Commit {
                 }
                 "cd" | "chdir" | "sl" | "set-location" => folder = go_to(&folder, &words),
                 "own-your-code" => {
-                    is_answered |= words.iter().any(|word| word == "explained" || word == "skip");
+                    is_answered |= answers_strict(&words[1..]);
                 }
                 "git" => {
                     let place = take_own_options(&mut words, &folder);
@@ -178,10 +178,35 @@ pub fn path_from(text: &str) -> PathBuf {
     }
 }
 
+/// Does `own-your-code ...` actually answer a strict-mode pause?
+/// Rejects `own-your-code skip ""` because `skip` requires a non-empty reason.
+fn answers_strict(words: &[String]) -> bool {
+    let mut index = 0;
+    while index < words.len() {
+        match words[index].as_str() {
+            "-C" | "--dir" => index += 2,
+            "explained" => return true,
+            "skip" => return words[index + 1..].iter().any(|word| !word.trim().is_empty()),
+            _ if words[index].starts_with('-') => index += 1,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Splits a text into commands, and every command into words: `cd "my app" && git add .` becomes
 /// [["cd", "my app"], ["git", "add", "."]]. A ( or a ) is a command of its own.
 fn commands_in(text: &str) -> Vec<Vec<String>> {
-    let mut splitter = Splitter::default();
+    commands_in_depth(text, 0)
+}
+
+const MAX_DEPTH: usize = 8;
+
+fn commands_in_depth(text: &str, depth: usize) -> Vec<Vec<String>> {
+    if depth > MAX_DEPTH {
+        return Vec::new();
+    }
+    let mut splitter = Splitter { depth, ..Splitter::default() };
     splitter.read(&without_documents(text));
     splitter.commands
 }
@@ -214,6 +239,7 @@ fn without_documents(text: &str) -> String {
 
 #[derive(Default)]
 struct Splitter {
+    depth: usize,
     commands: Vec<Vec<String>>,
     /// The words of the command we are in.
     words: Vec<String>,
@@ -237,6 +263,18 @@ impl Splitter {
                     if next != '\n' {
                         self.add(next);
                     }
+                }
+                // Backtick command substitution in sh: `git commit -m x`.
+                '`' if has_closing_backtick(&letters) => {
+                    let mut inner = String::new();
+                    for ch in letters.by_ref() {
+                        if ch == '`' {
+                            break;
+                        }
+                        inner.push(ch);
+                    }
+                    self.commands.extend(commands_in_depth(&inner, self.depth + 1));
+                    self.word.get_or_insert_default().push_str(&format!("`{inner}`"));
                 }
                 '#' if self.word.is_none() => {
                     while letters.next_if(|next| *next != '\n').is_some() {}
@@ -291,11 +329,14 @@ impl Splitter {
         }
         letters.next();
         word.push_str(&text);
-        // "$(git commit)" runs, although it is in quotes.
-        if let Some(position) = text.find("$(")
-            && quote == '"'
-        {
-            self.commands.extend(commands_in(&text[position + 1..]));
+        // "$(git commit)" and "`git commit`" run, although they are in double quotes.
+        if quote == '"' {
+            if let Some(position) = text.find("$(") {
+                self.commands.extend(commands_in_depth(&text[position + 1..], self.depth + 1));
+            }
+            for inner in backtick_commands(&text) {
+                self.commands.extend(commands_in_depth(inner, self.depth + 1));
+            }
         }
     }
 
@@ -312,8 +353,7 @@ impl Splitter {
         self.end_word();
         self.is_redirect = false;
         let mut words = std::mem::take(&mut self.words);
-        let prefixes = words.iter().take_while(|word| is_prefix(word)).count();
-        words.drain(..prefixes);
+        strip_prefixes(&mut words);
         if is_runner(&words) {
             let git = words.iter().position(|word| word == "git");
             words.drain(..git.unwrap_or(0));
@@ -322,18 +362,79 @@ impl Splitter {
         words[0] = name_of(program);
         match script_in(&words) {
             // In parentheses, because a `cd` in there counts only in there.
-            Some(script) => self.commands.extend(commands_in(&format!("({script})"))),
+            Some(script) => {
+                self.commands.extend(commands_in_depth(&format!("({script})"), self.depth + 1))
+            }
             None => self.commands.push(words),
         }
     }
 }
 
-/// What can stand in front of a command: `sudo git commit`, `A=1 git commit`, `then git commit`,
-/// `timeout 60 git commit`, `$output = git commit`.
+fn has_closing_backtick(letters: &Peekable<Chars>) -> bool {
+    letters.clone().take_while(|&ch| ch != '\n').any(|ch| ch == '`')
+}
+
+fn backtick_commands(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some((_, after)) = rest.split_once('`') {
+        let Some((inner, tail)) = after.split_once('`') else { break };
+        if inner.chars().any(char::is_whitespace) {
+            found.push(inner);
+        }
+        rest = tail;
+    }
+    found
+}
+
+/// Strips wrappers and assignments that can stand in front of a command:
+/// `sudo -u root git commit`, `env -C /repo A=1 git commit`, `timeout -s KILL 60 git commit`,
+/// `then git commit`, `$output = git commit`.
+fn strip_prefixes(words: &mut Vec<String>) {
+    let mut index = 0;
+    while index < words.len() {
+        let word = words[index].as_str();
+        if let Some(value_flags) = wrapper_value_flags(word) {
+            index += 1;
+            while index < words.len() {
+                let flag = words[index].as_str();
+                if value_flags.contains(&flag) {
+                    index = (index + 2).min(words.len());
+                } else if flag.starts_with('-')
+                    || flag.starts_with(|ch: char| ch.is_ascii_digit())
+                    || (word == "env" && flag.contains('='))
+                {
+                    index += 1;
+                } else {
+                    break;
+                }
+            }
+        } else if is_prefix(word) {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    words.drain(..index);
+}
+
+fn wrapper_value_flags(word: &str) -> Option<&'static [&'static str]> {
+    match word {
+        "sudo" => Some(&["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"]),
+        "env" => Some(&["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]),
+        "timeout" => Some(&["-k", "-s", "--kill-after", "--signal"]),
+        "nice" => Some(&["-n", "--adjustment"]),
+        "xargs" => Some(&["-I", "-L", "-n", "-P", "-d", "-E", "-s"]),
+        "wsl" => Some(&["-d", "-u", "--distribution", "--user", "--cd"]),
+        _ => None,
+    }
+}
+
+/// What can stand in front of a command without taking option values of its own.
 fn is_prefix(word: &str) -> bool {
     let known = [
-        "sudo", "env", "time", "timeout", "nohup", "nice", "command", "builtin", "exec", "xargs",
-        "wsl", "if", "then", "elif", "else", "do", "while", "until", "!",
+        "time", "nohup", "command", "builtin", "exec", "if", "then", "elif", "else", "do", "while",
+        "until", "!",
     ];
     let is_number = word.starts_with(|letter: char| letter.is_ascii_digit());
     known.contains(&word) || is_number || word.starts_with(['-', '$']) || word.contains('=')
@@ -362,7 +463,28 @@ fn script_in(words: &[String]) -> Option<String> {
         }
         _ => return None,
     };
-    Some(words[position + 1..].join(" "))
+    let rest = &words[position + 1..];
+    match rest {
+        [] => None,
+        [single] => Some(single.clone()),
+        many => {
+            // Multiple arguments came from unquoted tokens, e.g. `powershell -Command git add "a b"`.
+            // Re-quote words with spaces so splitting the inner script does not tear paths apart.
+            let quoted: Vec<String> = many
+                .iter()
+                .map(|word| {
+                    if !word.chars().any(char::is_whitespace) {
+                        word.clone()
+                    } else if !word.contains('\'') {
+                        format!("'{word}'")
+                    } else {
+                        format!("\"{}\"", word.replace('\\', r"\\").replace('"', r#"\""#))
+                    }
+                })
+                .collect();
+            Some(quoted.join(" "))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -415,6 +537,15 @@ mod tests {
         assert_eq!(split(r"bash -c $'ls\ngit push'"), ["(", "ls", "git|push", ")"]);
         assert_eq!(split("ssh server 'git push'"), ["ssh|server|git push"]);
         assert_eq!(split("docker exec app git push"), ["docker|exec|app|git|push"]);
+        assert_eq!(split("out=`git push`"), ["git|push"]);
+        assert_eq!(split("echo \"`git push`\""), ["git|push", "echo|`git push`"]);
+        assert_eq!(split("sudo -u root git push"), ["git|push"]);
+        assert_eq!(split("env -C /repo git push"), ["git|push"]);
+        assert_eq!(split("timeout -s KILL 30 git push"), ["git|push"]);
+        assert_eq!(
+            split(r#"powershell -Command git add "my file.py""#),
+            ["(", "git|add|my file.py", ")"]
+        );
     }
 
     #[test]

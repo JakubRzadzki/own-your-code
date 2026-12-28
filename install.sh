@@ -68,7 +68,13 @@ download() {
 }
 
 check_sum() {
-    expected=$(grep " $1\$" "$temp/SHA256SUMS" | cut -d " " -f 1)
+    expected=
+    while read -r sum file; do
+        if [ "$file" = "$1" ]; then
+            expected=$sum
+            break
+        fi
+    done <"$temp/SHA256SUMS"
     if has sha256sum; then
         actual=$(sha256sum <"$temp/$1")
     elif has shasum; then

@@ -139,7 +139,7 @@ function Install-OwnYourCode {
         Write-Host ''
         # The Path can hold names like %JAVA_HOME%. Only the registry gives them back as names, and
         # not as what they stand for now. The last part tells Windows that something has changed.
-        Write-Host '  Set-ItemProperty HKCU:\Environment Path ((Get-Item HKCU:\Environment).GetValue("Path", "", "DoNotExpandEnvironmentNames") + ";%USERPROFILE%\.own-your-code\bin") -Type ExpandString; [Environment]::SetEnvironmentVariable("OWN_YOUR_CODE", $null, "User")'
+        Write-Host '  Set-ItemProperty HKCU:\Environment Path (((Get-Item HKCU:\Environment).GetValue("Path", "", "DoNotExpandEnvironmentNames").TrimEnd(";") + ";%USERPROFILE%\.own-your-code\bin").TrimStart(";")) -Type ExpandString; [Environment]::SetEnvironmentVariable("OWN_YOUR_CODE", $null, "User")'
     }
 }
 

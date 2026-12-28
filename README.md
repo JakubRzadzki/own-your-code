@@ -101,6 +101,8 @@ own-your-code                                                 the menu
 own-your-code install --agent kiro,claude --mode strict --yes
 own-your-code install --project .                             only the skills, in this repository
 own-your-code status                                          what is installed, where, in which mode
+own-your-code check [--staged | files...]                     preview high-risk changes and validate .own-your-code.json
+own-your-code debt                                            list open items in .understanding/debt.md
 own-your-code uninstall [--agent kiro]
 own-your-code explained                                       strict: the paused code was explained
 own-your-code skip "hotfix, I will go through it on Monday"   strict: commit without explaining
@@ -177,11 +179,14 @@ Add `.own-your-code.json` to the repository. Everything in it is optional.
   "mode": "strict",
   "high": ["pricing/*"],
   "ignore": ["generated/*"],
+  "patterns": [
+    {"label": "touches billing ledger", "match": "LedgerEntry\\."}
+  ],
   "notes": "Jobs are retried up to 3 times. Amounts are in cents."
 }
 ```
 
-`mode` replaces your own mode in this repository. `high` and `ignore` change what counts as risky. `notes` gives the agent facts for better questions.
+`mode` replaces your own mode in this repository. `high`, `ignore` and `patterns` change what counts as risky. `notes` gives the agent facts for better questions. Run `own-your-code check` to preview what matches and validate the file.
 
 ## Limits
 

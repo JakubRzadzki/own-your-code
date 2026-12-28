@@ -660,6 +660,122 @@ class RemindTest(unittest.TestCase):
         self.run_program([PROGRAM, "explained"])
         self.assertEqual(self.run_program([*REMIND, "--git"]).returncode, 0)
 
+    def test_notices_a_removed_line_even_after_hook_saw_it_added(self):
+        self.write("auth.py", "if not user.is_admin:\n    raise Forbidden\nrun()\n")
+        self.assertEqual(self.hook().returncode, 2)
+        self.git("add", ".")
+        self.git("commit", "-qm", "auth")
+        self.write("auth.py", "run()\n")
+        result = self.hook()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("auth.py:1 handles access or secrets", result.stderr)
+
+    def test_removed_line_in_deleted_file_reports_original_line_number(self):
+        self.write("job.py", "x = 1\ny = 2\n" + RISKY)
+        self.git("add", ".")
+        self.git("commit", "-qm", "job")
+        (self.repo / "job.py").unlink()
+        result = self.hook("git add -A && git commit -m rm")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("job.py:3 writes or deletes data", result.stderr)
+
+    def test_replacing_one_risky_line_with_two_identical_lines_still_pauses(self):
+        self.write("job.py", RISKY + "x = 1\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "job")
+        self.write("job.py", "x = 1\n" + RISKY + RISKY)
+        self.assertEqual(self.hook().returncode, 2)
+
+    def test_camelcase_money_and_orm_writes_are_detected(self):
+        cases = [
+            ("app.ts", "const totalPrice = qty * unitPrice;\n", "calculates money"),
+            ("routes/tickets.js", "await db.ticket.create({ data: { eventId } });\n", "writes or deletes data"),
+            ("routes/tickets.js", "app.post('/buy', requireLogin, handler);\n", "handles access or secrets"),
+            ("src/files.rs", "fs::remove_file(&path)?;\n", "writes or deletes data"),
+            ("src/mcp.rs", "#[rmcp::tool]\nfn run() {}\n", "gives an agent a tool"),
+        ]
+        for path, content, expected in cases:
+            self.write(path, content)
+            result = self.hook(f'git add "{path}" && git commit -m x')
+            self.assertEqual(result.returncode, 2, path)
+            self.assertIn(expected, result.stderr, path)
+            (self.repo / path).unlink()
+        self.write("safe.ts", "const costume = accost(); const COSTLY = false;\n")
+        self.assertEqual(self.hook("git add safe.ts && git commit -m x").returncode, 0)
+
+    def test_custom_patterns_in_project_settings(self):
+        self.write(
+            ".own-your-code.json",
+            json.dumps({"patterns": [{"label": "touches ledger", "match": r"LedgerEntry\."}]}),
+        )
+        self.write("ledger.py", "LedgerEntry.post(1)\n")
+        result = self.hook()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("ledger.py:1 touches ledger", result.stderr)
+
+    def test_strict_empty_skip_in_same_command_does_not_bypass(self):
+        self.set_mode("strict")
+        self.write("job.py", RISKY)
+        self.hook()
+        command = f'~/.own-your-code/bin/own-your-code skip ""; {COMMIT}'
+        self.assertEqual(self.hook(command).returncode, 2)
+
+    def test_wrappers_with_flag_values_and_backticks_are_commits(self):
+        for number, command in enumerate((
+            "sudo -u root git commit -m x",
+            "env -C /tmp git commit -m x",
+            "timeout -s KILL 30 git commit -m x",
+            "out=`git commit -m x`",
+        )):
+            self.write("job.py", f'db.execute("DELETE FROM w{number}")\n')
+            self.git("add", ".")
+            self.assertEqual(self.hook(command).returncode, 2, command)
+
+    def test_check_command_previews_risks_and_validates_settings(self):
+        self.write("job.py", RISKY)
+        result = self.run_program([PROGRAM, "check"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("job.py:1", result.stdout)
+        self.assertIn("writes or deletes data", result.stdout)
+        # Dry-run must not record lines as seen.
+        self.assertFalse((self.repo / ".git/own-your-code-seen").exists())
+
+        staged_only = self.run_program([PROGRAM, "check", "--staged"])
+        self.assertEqual(staged_only.returncode, 0)
+        self.assertIn("No high-risk changes found.", staged_only.stdout)
+
+        direct = self.run_program([PROGRAM, "check", "job.py"])
+        self.assertEqual(direct.returncode, 0)
+        self.assertIn("job.py:1", direct.stdout)
+
+        self.write(".own-your-code.json", '{"mode": "loud", "ignored": ["a"]}')
+        invalid = self.run_program([PROGRAM, "check"])
+        self.assertEqual(invalid.returncode, 1)
+        self.assertIn('unknown key "ignored"', invalid.stderr)
+
+    def test_debt_command_lists_high_first_and_summarises_30_days(self):
+        today = date.today().isoformat()
+        self.write(
+            ".understanding/debt.md",
+            "\n".join([
+                "# Understanding debt",
+                "",
+                f"- [ ] {today} | medium | `a.py:1` | medium item",
+                f"- [ ] 2026-01-01 | high | `b.py:2` | old high item",
+                f"- [ ] {today} | high | `c.py:3` | new high item",
+                f"- [x] {today} | medium | `d.py:4` | done item (paid {today})",
+            ]) + "\n",
+        )
+        result = self.run_program([PROGRAM, "debt"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = [line for line in result.stdout.splitlines() if line.startswith("- [ ]")]
+        self.assertEqual(
+            [line.split("|")[2].strip() for line in lines],
+            ["`b.py:2`", "`c.py:3`", "`a.py:1`"],
+        )
+        self.assertIn("Last 30 days: 3 opened, 1 paid.", result.stdout)
+        self.assertIn("More debt was opened than paid", result.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

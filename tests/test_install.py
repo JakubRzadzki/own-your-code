@@ -822,6 +822,17 @@ class InstallTest(unittest.TestCase):
         self.assertIn("Not up to date", output)
         self.assertIn("+ ~/.kiro/skills/plan-first", output)
 
+    def test_status_warns_about_invalid_project_settings_and_shows_open_debt(self):
+        (self.home / "app/.git").mkdir(parents=True)
+        self.write("app/.own-your-code.json", '{"mode": "loud", "ignored": ["x"]}')
+        self.write(
+            "app/.understanding/debt.md",
+            "# Understanding debt\n\n- [ ] 2026-12-27 | high | `a.py:1` | why\n",
+        )
+        output = self.run_program("status", cwd=self.home / "app")
+        self.assertIn('Warning: .own-your-code.json: unknown key "ignored"', output)
+        self.assertIn("Understanding debt: 1 open (1 high risk).", output)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,7 +3,7 @@
 //! The pictures are made of pixels. One character shows two of them, one above the other, with the
 //! half block. A terminal without colours or without these characters gets a small owl of letters.
 
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -94,28 +94,54 @@ fn name_in_pixels() -> Vec<String> {
         .collect()
 }
 
-/// NO_COLOR has to win. console and cliclack respect it, but let CLICOLOR_FORCE win over it.
+/// NO_COLOR has to win when set to a non-empty value (per no-color.org). `console` treats even
+/// an empty NO_COLOR="" as disabled, and lets CLICOLOR_FORCE override non-empty NO_COLOR.
 pub fn respect_no_color() {
-    if std::env::var_os("NO_COLOR").is_some() {
-        console::set_colors_enabled(false);
+    match std::env::var_os("NO_COLOR") {
+        Some(value) if !value.is_empty() => {
+            console::set_colors_enabled(false);
+            console::set_colors_enabled_stderr(false);
+        }
+        Some(_) => {
+            let force =
+                std::env::var_os("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty() && v != "0");
+            let off = std::env::var_os("CLICOLOR").is_some_and(|v| v == "0");
+            if !off {
+                let is_dumb = std::env::var_os("TERM").is_some_and(|name| name == "dumb");
+                console::set_colors_enabled(force || (!is_dumb && io::stdout().is_terminal()));
+                console::set_colors_enabled_stderr(
+                    force || (!is_dumb && io::stderr().is_terminal()),
+                );
+            }
+        }
+        None => {}
     }
+}
+
+fn is_vs_code() -> bool {
+    std::env::var_os("TERM_PROGRAM").is_some_and(|name| name == "vscode")
+        || std::env::var_os("VSCODE_INJECTION").is_some()
+        || std::env::var_os("VSCODE_PID").is_some()
 }
 
 /// Can this terminal show more than ASCII? console knows only Windows Terminal on Windows, but the
 /// terminal inside VS Code can do it too.
-fn has_symbols() -> bool {
-    let is_vs_code = std::env::var_os("TERM_PROGRAM").is_some_and(|name| name == "vscode");
-    Term::stderr().features().wants_emoji() || (cfg!(windows) && is_vs_code)
+fn has_symbols_on(term: &Term) -> bool {
+    term.features().wants_emoji() || (cfg!(windows) && is_vs_code())
 }
 
-fn has_pictures() -> bool {
-    has_symbols() && console::colors_enabled()
+fn has_symbols() -> bool {
+    has_symbols_on(&Term::stderr())
+}
+
+fn has_pictures_on(term: &Term, colors: bool) -> bool {
+    has_symbols_on(term) && colors
 }
 
 /// Millions of colours, or only 256?
 fn has_all_colours() -> bool {
     let names_them = std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit");
-    names_them || std::env::var_os("WT_SESSION").is_some()
+    names_them || std::env::var_os("WT_SESSION").is_some() || is_vs_code()
 }
 
 fn code((r, g, b): Rgb, all_colours: bool) -> String {
@@ -184,9 +210,9 @@ fn big_name() -> Vec<String> {
 }
 
 /// The owl with text next to it, or None if this terminal is too narrow or cannot draw it.
-fn beside_owl(mood: Mood, text: &[String], columns: usize) -> Option<Vec<String>> {
+fn beside_owl(mood: Mood, text: &[String], columns: usize, pictures: bool) -> Option<Vec<String>> {
     let widest = text.iter().map(|line| measure_text_width(line)).max().unwrap_or(0);
-    if !has_pictures() || OWL[0].len() + 4 + widest >= columns {
+    if !pictures || OWL[0].len() + 4 + widest >= columns {
         return None;
     }
     let owl = owl(mood);
@@ -214,31 +240,38 @@ fn version() -> String {
     format!("own-your-code {}", env!("CARGO_PKG_VERSION"))
 }
 
-/// The top of the menu. Hoo wakes up, which takes half a second.
+/// The top of the menu. Hoo wakes up with a quick blink.
 pub fn welcome() {
-    let (rows, columns) = Term::stderr().size();
-    let mut text = big_name();
-    text.push(String::new());
-    text.push(TAGLINE.to_string());
-    text.push(style(version()).color256(GREY).to_string());
+    let stderr = Term::stderr();
+    let (rows, columns) = stderr.size();
+    let pictures = has_pictures_on(&stderr, console::colors_enabled_stderr());
+    let mut full = big_name();
+    full.push(String::new());
+    full.push(TAGLINE.to_string());
+    full.push(style(version()).color256(GREY).to_string());
+    let compact = [style(version()).bold().to_string(), TAGLINE.to_string()];
 
     eprintln!();
-    let draw = |mood| beside_owl(mood, &text, columns.into()).map(|lines| lines.join("\n"));
-    if rows < 24 || draw(Mood::Awake).is_none() {
-        let text = [style(version()).bold().to_string(), TAGLINE.to_string()];
-        eprintln!("{}\n", small_owl(Mood::Awake, &text, columns.into()).join("\n"));
+    let draw = |mood| {
+        beside_owl(mood, &full, columns.into(), pictures)
+            .or_else(|| beside_owl(mood, &compact, columns.into(), pictures))
+            .map(|lines| lines.join("\n"))
+    };
+    if rows < 12 || draw(Mood::Awake).is_none() {
+        eprintln!("{}\n", small_owl(Mood::Awake, &compact, columns.into()).join("\n"));
         return;
     }
     let height = OWL.len() / 2;
     for (mood, milliseconds) in
-        [(Mood::Asleep, 200), (Mood::Awake, 240), (Mood::Asleep, 80), (Mood::Awake, 0)]
+        [(Mood::Asleep, 60), (Mood::Awake, 80), (Mood::Asleep, 40), (Mood::Awake, 0)]
     {
         if let Some(lines) = draw(mood) {
             eprintln!("{lines}");
+            let _ = io::stderr().flush();
         }
         if milliseconds > 0 {
             sleep(Duration::from_millis(milliseconds));
-            let _ = Term::stderr().move_cursor_up(height);
+            let _ = stderr.move_cursor_up(height);
         }
     }
     eprintln!();
@@ -253,16 +286,19 @@ pub fn celebrate() {
         format!("{}   say it to your agent before a commit", command("explain-back quick  ")),
         format!("{}   see what is installed", command("own-your-code status")),
     ];
-    let columns = Term::stderr().size().1.into();
-    if let Some(lines) = beside_owl(Mood::Happy, &text, columns) {
+    let stderr = Term::stderr();
+    let pictures = has_pictures_on(&stderr, console::colors_enabled_stderr());
+    if let Some(lines) = beside_owl(Mood::Happy, &text, stderr.size().1.into(), pictures) {
         eprintln!("\n{}", lines.join("\n"));
     }
 }
 
 /// The top of `own-your-code status`, only for people. Scripts get plain lines.
 pub fn status_header(text: &[String]) -> Vec<String> {
+    let stdout = Term::stdout();
     let owl = if io::stdout().is_terminal() {
-        beside_owl(Mood::Awake, text, Term::stdout().size().1.into())
+        let pictures = has_pictures_on(&stdout, console::colors_enabled());
+        beside_owl(Mood::Awake, text, stdout.size().1.into(), pictures)
     } else {
         None
     };
