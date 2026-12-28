@@ -1,6 +1,6 @@
 {
   "name": "own-your-code",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Understand AI-written code before you ship it: plan first, explain it back, track what you still don't understand, and keep project notes.",
   "author": {
     "name": "Jakub Rządzki",

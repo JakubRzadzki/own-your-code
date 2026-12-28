@@ -20,28 +20,7 @@ irm https://raw.githubusercontent.com/JakubRzadzki/own-your-code/main/install.ps
 
 It finds your agents, asks what you want, shows what it will change, and only then changes it:
 
-```text
- ,___,
- (o,o)   own-your-code 0.3.0
- /)_)    Understand AI-written code before you ship it.
-  " "
-
-╭  Hi, I'm Hoo. Who understands this code?
-│
-●  Where should it work?
-│› ● For me, in every project
-│  ○ In this repository, for everyone who clones it
-│
-●  Which agents?
-│› ■ Claude Code         found
-│  ■ Kiro                found
-│  □ GitHub Copilot      not found
-│
-●  How strict?
-│› ● Remind   pauses a risky commit once
-│  ○ Strict   keeps it paused until you explain it or say why not
-│  ○ Quiet    skills only
-```
+![The menu of own-your-code: Hoo the owl asks which agents to use and how strict to be](docs/menu.png)
 
 The first question only comes up inside a Git repository.
 
@@ -52,6 +31,8 @@ At the end it prints a line that adds the program to your `PATH`. Run that line 
 - `own-your-code uninstall` to remove everything, except that line in your settings
 
 Without that line, the program is `~/.own-your-code/bin/own-your-code`.
+
+![own-your-code status: strict mode, installed for Claude Code and Kiro](docs/status.png)
 
 In Codex, open `/hooks` once and trust own-your-code. Codex runs no new hook before that.
 
@@ -109,6 +90,10 @@ own-your-code skip "hotfix, I will go through it on Monday"   strict: commit wit
 ```
 
 `install` and `uninstall` take `--dry-run`, which only shows the plan.
+
+`check` shows which lines the reminder would call risky, and why:
+
+![own-your-code check lists five risky lines of a job that loads costs](docs/check.png)
 
 ## What it changes on your computer
 
