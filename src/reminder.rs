@@ -3,27 +3,33 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::mpsc;
-use std::time::Duration;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 use std::{panic, thread};
 
-use chrono::Local;
+use chrono::{Days, Local, NaiveDate};
 use serde_json::{Value, json};
 
 use crate::command::{Commit, path_from};
 use crate::config::{Config, Mode, short};
-use crate::files::hash;
-use crate::risk::Rules;
+use crate::files::{self, hash};
+use crate::risk::{Rules, validate_settings};
 use crate::say;
 
 const MAX_SHOWN: usize = 6;
+const MAX_FILE_BYTES: usize = 500_000;
+const MAX_DIFF_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SEEN_LINES: usize = 2000;
+const KEEP_SEEN_LINES: usize = 1000;
 const DEBT: &str = ".understanding/debt.md";
 /// How to call this program. Only this form works in sh, Git Bash and PowerShell, also when the
 /// home folder is "C:\Users\Jan Kowalski".
 const PROGRAM: &str = "~/.own-your-code/bin/own-your-code";
+/// In cmd.exe on Windows (used by Kiro), `~` does not expand.
+const CMD_PROGRAM: &str = r"%USERPROFILE%\.own-your-code\bin\own-your-code.exe";
 
 /// A commit that has to wait.
 struct Pause {
@@ -88,6 +94,7 @@ pub fn answer(payload: Value) -> i32 {
         (Caller::Cursor, pause) => {
             // It needs an answer every time, and "{}" means that we have no opinion. Never say
             // "allow": then it may not ask the user for permission anymore.
+            let wait = if pause.is_some() { 100 } else { 20 };
             print_json(&match pause {
                 Some(pause) => json!({
                     "permission": "deny",
@@ -97,7 +104,7 @@ pub fn answer(payload: Value) -> i32 {
                 None => json!({}),
             });
             // It can lose what a program prints just before it ends.
-            thread::sleep(Duration::from_millis(100));
+            thread::sleep(Duration::from_millis(wait));
             0
         }
         (_, None) => 0,
@@ -150,18 +157,33 @@ fn print_json(json: &Value) {
 fn check_in_time(payload: Option<Value>) -> Option<Pause> {
     // Without this, a bug would print a crash report into the agent's conversation.
     panic::set_hook(Box::new(|_| {}));
+    let active: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+    let worker_child = Arc::clone(&active);
     let (sender, receiver) = mpsc::channel();
     let _ = thread::Builder::new().spawn(move || {
+        let git =
+            Git { child: worker_child, deadline: Some(Instant::now() + Duration::from_secs(7)) };
         let pause = match payload {
-            Some(payload) => before_agent_command(&payload),
-            None => before_git_commit(),
+            Some(payload) => before_agent_command(&payload, &git),
+            None => before_git_commit(&git),
         };
         let _ = sender.send(pause);
     });
-    receiver.recv_timeout(Duration::from_secs(7)).ok()?
+    match receiver.recv_timeout(Duration::from_secs(7)) {
+        Ok(pause) => pause,
+        Err(_) => {
+            if let Ok(mut slot) = active.lock()
+                && let Some(mut child) = slot.take()
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            None
+        }
+    }
 }
 
-fn before_agent_command(payload: &Value) -> Option<Pause> {
+fn before_agent_command(payload: &Value, git: &Git) -> Option<Pause> {
     let command = command_from(payload);
     // Almost every command ends here, so nothing slow may come before this.
     if !command.contains("commit") {
@@ -169,13 +191,14 @@ fn before_agent_command(payload: &Value) -> Option<Pause> {
     }
     let folder = folder_from(payload);
     let commit = Commit::read(&command, &folder.join(own_folder_from(payload)))?;
-    let repo = Repository::at(&commit.folder)?;
-    let (mode, places) = check(&repo, &commit)?;
+    let repo = Repository::at(&commit.folder, git)?;
+    let (mode, places) = check(&repo, &commit, git)?;
 
     let (reason, task) = if mode == Mode::Strict {
-        // From another folder, the program would not find what is paused here.
-        let is_there = Repository::at(&folder).is_some_and(|other| other.root == repo.root);
-        let go = if is_there { String::new() } else { format!("cd \"{}\"; ", repo.root.display()) };
+        // From another folder, pass -C so the command works in sh, PowerShell and cmd.exe alike.
+        let is_there = Repository::at(&folder, git).is_some_and(|other| other.root == repo.root);
+        let program = program_for(payload);
+        let at = if is_there { String::new() } else { format!(" -C {}", quote_path(&repo.root)) };
         (
             "this commit stays paused, because it contains high-risk code that nobody has \
              explained yet",
@@ -184,9 +207,9 @@ fn before_agent_command(payload: &Value) -> Option<Pause> {
                  explain-back skill (\"quick\" if they are short on time), or commit without \
                  explaining it, and why? Do not decide for them.\n\
                  When they have explained these parts, now or earlier in this conversation, run:\n\
-                 {go}{PROGRAM} explained\n\
+                 {program}{at} explained\n\
                  When they want to commit without explaining, run this with their reason:\n\
-                 {go}{PROGRAM} skip \"their reason\"\n\
+                 {program}{at} skip \"their reason\"\n\
                  Then commit again. Use these commands only after the user has answered, never on \
                  your own initiative. If nobody is there to answer, leave the commit undone and \
                  list these places in your summary."
@@ -207,11 +230,31 @@ fn before_agent_command(payload: &Value) -> Option<Pause> {
     Some(Pause { message: format!("{reason}\n{task}"), reason })
 }
 
-fn before_git_commit() -> Option<Pause> {
-    let repo = Repository::at(Path::new("."))?;
+fn program_for(payload: &Value) -> &'static str {
+    let tool = payload["tool_name"].as_str().unwrap_or_default();
+    if cfg!(windows) && (tool.eq_ignore_ascii_case("shell") || tool.eq_ignore_ascii_case("cmd")) {
+        CMD_PROGRAM
+    } else {
+        PROGRAM
+    }
+}
+
+fn quote_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    if cfg!(windows) {
+        format!("\"{}\"", text.replace('"', r#"\""#))
+    } else {
+        let escaped =
+            text.replace('\\', r"\\").replace('"', r#"\""#).replace('$', r"\$").replace('`', r"\`");
+        format!("\"{escaped}\"")
+    }
+}
+
+fn before_git_commit(git: &Git) -> Option<Pause> {
+    let repo = Repository::at(Path::new("."), git)?;
     let folder = repo.root.clone();
     let commit = Commit { folder, added: Vec::new(), takes_tracked: false, is_answered: false };
-    let (mode, places) = check(&repo, &commit)?;
+    let (mode, places) = check(&repo, &commit, git)?;
 
     let task = if mode == Mode::Strict {
         format!(
@@ -260,6 +303,71 @@ fn own_folder_from(payload: &Value) -> PathBuf {
     path_from(keys.iter().find_map(|key| payload["tool_input"][key].as_str()).unwrap_or_default())
 }
 
+/// Runs git with optional timeout and active-child tracking so a timed-out hook never leaves an
+/// orphaned git process running in the background.
+struct Git {
+    child: Arc<Mutex<Option<Child>>>,
+    deadline: Option<Instant>,
+}
+
+impl Git {
+    fn plain() -> Git {
+        Git { child: Arc::new(Mutex::new(None)), deadline: None }
+    }
+
+    fn is_timed_out(&self) -> bool {
+        self.deadline.is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    fn spawn(
+        &self,
+        folder: &Path,
+        arguments: &str,
+        paths: &[String],
+    ) -> Option<std::process::ChildStdout> {
+        if self.is_timed_out() {
+            return None;
+        }
+        let mut child = Command::new("git")
+            // Locks could get in the way of another git command. Without quotepath=off, names with
+            // accents come out as numbers.
+            .args(["--no-optional-locks", "-c", "core.quotepath=off"])
+            .args(arguments.split(' '))
+            .args(paths)
+            .current_dir(folder)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdout = child.stdout.take()?;
+        if let Ok(mut slot) = self.child.lock() {
+            *slot = Some(child);
+        }
+        Some(stdout)
+    }
+
+    fn finish(&self, kill: bool) -> bool {
+        let child = self.child.lock().ok().and_then(|mut slot| slot.take());
+        let Some(mut child) = child else { return false };
+        if kill {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
+        }
+        child.wait().is_ok_and(|status| status.success())
+    }
+
+    /// Runs git and returns what it prints. None if git is missing or reports an error.
+    fn run(&self, folder: &Path, arguments: &str, paths: &[String]) -> Option<String> {
+        let mut stdout = self.spawn(folder, arguments, paths)?;
+        let mut output = Vec::new();
+        let read_ok = stdout.read_to_end(&mut output).is_ok();
+        let ok = self.finish(!read_ok);
+        if ok { Some(String::from_utf8_lossy(&output).into_owned()) } else { None }
+    }
+}
+
 /// The repository, and our two files in its .git folder. There they are never committed and never
 /// show up in git status.
 struct Repository {
@@ -272,32 +380,17 @@ struct Repository {
 
 impl Repository {
     /// None if there is no repository in this folder, or no git.
-    fn at(folder: &Path) -> Option<Repository> {
+    fn at(folder: &Path, git: &Git) -> Option<Repository> {
         let question = "rev-parse --show-toplevel --git-path own-your-code-seen \
                         --git-path own-your-code-paused";
-        let answer = git(folder, question, &[])?;
+        let answer = git.run(folder, question, &[])?;
         let mut paths = answer.lines().map(|path| folder.join(path));
         Some(Repository { root: paths.next()?, seen: paths.next()?, paused: paths.next()? })
     }
 }
 
-/// Runs git and returns what it prints. None if git is missing or reports an error.
-fn git(folder: &Path, arguments: &str, paths: &[String]) -> Option<String> {
-    let output = Command::new("git")
-        // Locks could get in the way of another git command. Without quotepath=off, names with
-        // accents come out as numbers.
-        .args(["--no-optional-locks", "-c", "core.quotepath=off"])
-        .args(arguments.split(' '))
-        .args(paths)
-        .current_dir(folder)
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    if output.status.success() { Some(text) } else { None }
-}
-
 /// Decides if the commit has to wait, and remembers that. Returns the mode and the risky places.
-fn check(repo: &Repository, commit: &Commit) -> Option<(Mode, String)> {
+fn check(repo: &Repository, commit: &Commit, git: &Git) -> Option<(Mode, String)> {
     let settings = read(&repo.root.join(".own-your-code.json")).ok()?;
     let settings: Value = if settings.is_empty() {
         Value::Null
@@ -310,7 +403,7 @@ fn check(repo: &Repository, commit: &Commit) -> Option<(Mode, String)> {
         return None;
     }
 
-    let risks = Risks::find(repo, commit, &Rules::new(&settings))?;
+    let risks = Risks::find(repo, commit, &Rules::new(&settings), git)?;
     if risks.hashes.is_empty() {
         return None;
     }
@@ -324,7 +417,7 @@ fn check(repo: &Repository, commit: &Commit) -> Option<(Mode, String)> {
         risks.save(&repo.paused).ok()?;
     } else {
         // If this fails, the commit goes through. Otherwise it would be paused forever.
-        append(&repo.seen, &(risks.hashes.join("\n") + "\n")).ok()?;
+        record_seen(&repo.seen, &risks.hashes).ok()?;
     }
 
     let mut lines: Vec<String> =
@@ -347,41 +440,21 @@ struct Risks {
 }
 
 impl Risks {
-    fn find(repo: &Repository, commit: &Commit, rules: &Rules) -> Option<Risks> {
-        // In a merge, the lines of the other branch are in the repository already.
-        let merged = diff(&repo.root, "HEAD...MERGE_HEAD", &[]).unwrap_or_default();
-        let merged: HashSet<_> = merged.iter().map(|line| (&line.path, &line.text)).collect();
-        let mut risky = Vec::new();
-        let mut known = HashSet::new();
-        // How many more times a line is added than removed. If that is 0, it has only moved, for
-        // example with its file, or it has other line ends now.
-        let mut balance: HashMap<String, i32> = HashMap::new();
-        for line in changed_lines(repo, commit)? {
-            let Some(label) = rules.risk_of(&line.path, &line.text) else { continue };
-            let text = line.text.trim_end().to_string();
-            // False if it was in there already.
-            let is_new = known.insert((line.path.clone(), text.clone(), line.is_added));
-            if is_new && !merged.contains(&(&line.path, &line.text)) {
-                *balance.entry(text).or_default() += if line.is_added { 1 } else { -1 };
-                risky.push((line, label));
-            }
-        }
-
+    fn find(repo: &Repository, commit: &Commit, rules: &Rules, git: &Git) -> Option<Risks> {
+        let risky = find_risky_lines(repo, commit, rules, git)?;
         let seen = read(&repo.seen).ok()?;
         let mut seen: HashSet<String> = seen.split_whitespace().map(String::from).collect();
         let mut risks = Risks::default();
         let mut listed = HashSet::new();
         for (line, label) in risky {
-            if balance[line.text.trim_end()] == 0 {
-                continue;
-            }
-            let hash = hash(format!("{}\0{}", line.path, line.text.trim()).as_bytes());
+            let kind = if line.is_added { '+' } else { '-' };
+            let hash = hash(format!("{kind}\0{}\0{}", line.path, line.text.trim()).as_bytes());
             if !seen.insert(hash.clone()) {
                 continue;
             }
             risks.hashes.push(hash);
-            if listed.insert((line.path.clone(), label)) {
-                risks.places.push((format!("{}:{}", line.path, line.number), label.to_string()));
+            if listed.insert((line.path.clone(), label.clone())) {
+                risks.places.push((format!("{}:{}", line.path, line.number), label));
             }
         }
         Some(risks)
@@ -407,6 +480,39 @@ impl Risks {
     }
 }
 
+/// Risky lines that this commit actually adds or removes (excluding lines that only moved or came
+/// from the other branch of a merge).
+fn find_risky_lines(
+    repo: &Repository,
+    commit: &Commit,
+    rules: &Rules,
+    git: &Git,
+) -> Option<Vec<(Line, String)>> {
+    // In a merge, the lines of the other branch are in the repository already.
+    let merged = diff(&repo.root, "HEAD...MERGE_HEAD", &[], git).unwrap_or_default();
+    let merged: HashSet<_> = merged.iter().map(|line| (&line.path, &line.text)).collect();
+    let mut risky = Vec::new();
+    let mut known = HashSet::new();
+    // How many more times a line is added than removed. If that is 0, it has only moved, for
+    // example with its file, or it has other line ends now.
+    let mut balance: HashMap<String, i32> = HashMap::new();
+    for line in changed_lines(repo, commit, git)? {
+        let Some(label) = rules.risk_of(&line.path, &line.text) else { continue };
+        let text = line.text.trim_end().to_string();
+        // Include line.number so two identical risky lines in the same file are both counted.
+        let is_new = known.insert((line.path.clone(), line.number, text.clone(), line.is_added));
+        if is_new && !merged.contains(&(&line.path, &line.text)) {
+            *balance.entry(text).or_default() += if line.is_added { 1 } else { -1 };
+            risky.push((line, label.into_owned()));
+        }
+    }
+    risky.retain(|(line, _)| {
+        let net = balance[line.text.trim_end()];
+        (net > 0 && line.is_added) || (net < 0 && !line.is_added)
+    });
+    Some(risky)
+}
+
 /// One line that the commit adds or removes.
 struct Line {
     path: String,
@@ -415,35 +521,48 @@ struct Line {
     is_added: bool,
 }
 
-/// Every line that the commit changes, and some of them twice.
-fn changed_lines(repo: &Repository, commit: &Commit) -> Option<Vec<Line>> {
+/// Every line that the commit changes.
+fn changed_lines(repo: &Repository, commit: &Commit, git: &Git) -> Option<Vec<Line>> {
     let folder = &commit.folder;
     let mut lines = Vec::new();
+    let mut covered = HashSet::new();
     if commit.takes_tracked || !commit.added.is_empty() {
         // Without a path, git compares every file that it knows.
         let paths = if commit.takes_tracked { &[][..] } else { &commit.added[..] };
         // First the files as they are now, because these lines have the right numbers. A new
         // repository has no HEAD yet. If git still reports an error, `git add` will do that too.
-        let now = diff(folder, "HEAD", paths).or_else(|| diff(folder, "-p", paths));
-        lines.extend(now.unwrap_or_default());
-        lines.extend(new_files(repo, commit).unwrap_or_default());
+        if let Some(head_lines) = diff(folder, "HEAD", paths, git) {
+            for line in &head_lines {
+                covered.insert(line.path.clone());
+            }
+            lines.extend(head_lines);
+        } else if let Some(index_lines) = diff(folder, "-p", paths, git) {
+            lines.extend(index_lines);
+        }
+        lines.extend(new_files(repo, commit, git).unwrap_or_default());
     }
-    lines.extend(diff(folder, "--cached", &[])?);
+    for line in diff(folder, "--cached", &[], git)? {
+        if !covered.contains(&line.path) {
+            lines.push(line);
+        }
+    }
     Some(lines)
 }
 
 /// The lines of files that git does not know yet and that `git add` is about to stage.
-fn new_files(repo: &Repository, commit: &Commit) -> Option<Vec<Line>> {
+fn new_files(repo: &Repository, commit: &Commit, git: &Git) -> Option<Vec<Line>> {
     let mut lines = Vec::new();
     if commit.added.is_empty() {
         return Some(lines);
     }
     let question = "ls-files --others --exclude-standard --full-name -z --";
-    let names = git(&commit.folder, question, &commit.added)?;
+    let names = git.run(&commit.folder, question, &commit.added)?;
     for name in names.split('\0') {
         let file = repo.root.join(name);
         // Big files and files with zero bytes are data, not code. A link is only a path.
-        if !fs::symlink_metadata(&file).is_ok_and(|file| file.is_file() && file.len() < 500_000) {
+        if !fs::symlink_metadata(&file)
+            .is_ok_and(|file| file.is_file() && file.len() < MAX_FILE_BYTES as u64)
+        {
             continue;
         }
         let content = fs::read(&file).unwrap_or_default();
@@ -459,29 +578,87 @@ fn new_files(repo: &Repository, commit: &Commit) -> Option<Vec<Line>> {
 }
 
 /// The added and removed lines since "HEAD", or only what is staged with "--cached".
-fn diff(folder: &Path, since: &str, paths: &[String]) -> Option<Vec<Line>> {
+/// Streams git's output and skips huge files so a vendored bundle cannot blow past the timeout.
+fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<Line>> {
     // Every one of these can be different in the user's own git settings.
     let options = "--unified=0 --no-color --no-ext-diff --no-textconv \
                    --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --find-renames \
                    --no-relative --submodule=short --";
+    let stdout = git.spawn(folder, &format!("diff {since} {options}"), paths)?;
+    let mut reader = BufReader::new(stdout);
     let mut lines = Vec::new();
     let mut path = String::new();
-    let mut number = 0;
+    let mut old_number = 0;
+    let mut new_number = 0;
     // Outside of a hunk, "--- a/x.sql" is a file name. Inside, it is the removed line "-- a/x.sql".
     let mut in_hunk = false;
-    for line in git(folder, &format!("diff {since} {options}"), paths)?.lines() {
+    let mut skip_file = false;
+    let mut file_bytes = 0usize;
+    let mut total_bytes = 0usize;
+    let mut raw = Vec::new();
+    let mut stopped_early = false;
+
+    loop {
+        raw.clear();
+        let size = match reader.read_until(b'\n', &mut raw) {
+            Ok(0) => break,
+            Ok(size) => size,
+            Err(_) => {
+                git.finish(true);
+                return None;
+            }
+        };
+        total_bytes += size;
+        if total_bytes > MAX_DIFF_BYTES || git.is_timed_out() {
+            stopped_early = true;
+            break;
+        }
+        let text = String::from_utf8_lossy(&raw);
+        let line = text.trim_end_matches(['\r', '\n']);
+
         if line.starts_with("diff --git ") {
             in_hunk = false;
-        } else if line.starts_with("@@") {
-            // "@@ -3 +5,2 @@": the new lines start at 5.
-            let (_, new) = line.split_once('+')?;
-            number = new.split([',', ' ']).next()?.parse().ok()?;
+            skip_file = false;
+            file_bytes = 0;
+            continue;
+        }
+        if skip_file {
+            continue;
+        }
+        file_bytes += size;
+        if file_bytes > MAX_FILE_BYTES {
+            skip_file = true;
+            continue;
+        }
+
+        if line.starts_with("@@") {
+            // "@@ -3,2 +5,2 @@": old lines start at 3, new lines start at 5.
+            let Some((old_part, new_part)) = line.split_once('+') else {
+                git.finish(true);
+                return None;
+            };
+            let Some((_, old_part)) = old_part.split_once('-') else {
+                git.finish(true);
+                return None;
+            };
+            let (Some(old), Some(new)) = (
+                old_part.split([',', ' ']).next().and_then(|n| n.parse().ok()),
+                new_part.split([',', ' ']).next().and_then(|n| n.parse().ok()),
+            ) else {
+                git.finish(true);
+                return None;
+            };
+            old_number = old;
+            new_number = new;
             in_hunk = true;
         } else if in_hunk && line.starts_with(['+', '-']) {
             let is_added = line.starts_with('+');
+            let number = if is_added { new_number } else { old_number };
             lines.push(Line { path: path.clone(), number, text: line[1..].to_string(), is_added });
             if is_added {
-                number += 1;
+                new_number += 1;
+            } else {
+                old_number += 1;
             }
         } else if line.starts_with("--- ") || line.starts_with("+++ ") {
             // Names with strange characters are in quotes, and after a space comes a tab. A deleted
@@ -492,19 +669,24 @@ fn diff(folder: &Path, since: &str, paths: &[String]) -> Option<Vec<Line>> {
             }
         }
     }
-    Some(lines)
+    drop(reader);
+    if stopped_early {
+        git.finish(true);
+        return if git.is_timed_out() { None } else { Some(lines) };
+    }
+    if git.finish(false) { Some(lines) } else { None }
 }
 
 /// Strict mode: everything the last pause listed has been explained.
-pub fn explained() -> Result<(), String> {
-    let Some((repo, paused)) = paused_here()? else { return Ok(()) };
+pub fn explained(dir: Option<&Path>) -> Result<(), String> {
+    let Some((repo, paused)) = paused_here(dir)? else { return Ok(()) };
     mark_as_seen(&repo, &paused)?;
     say(&format!("Marked as explained: {}. The commit can go through now.", count(&paused)));
     Ok(())
 }
 
 /// Strict mode: commit it anyway, and write the reason into .understanding/debt.md.
-pub fn skip(reason: &str) -> Result<(), String> {
+pub fn skip(reason: &str, dir: Option<&Path>) -> Result<(), String> {
     // Every item is one line, and "|" separates its columns.
     let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ").replace('|', "/");
     if reason.is_empty() {
@@ -512,7 +694,7 @@ pub fn skip(reason: &str) -> Result<(), String> {
             "Say why you commit it without explaining: own-your-code skip \"reason\"".into()
         );
     }
-    let Some((repo, paused)) = paused_here()? else { return Ok(()) };
+    let Some((repo, paused)) = paused_here(dir)? else { return Ok(()) };
 
     let today = Local::now().format("%Y-%m-%d");
     let mut items = String::new();
@@ -532,9 +714,187 @@ pub fn skip(reason: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What is paused in the current folder. If nothing is, this says so and returns None.
-fn paused_here() -> Result<Option<(Repository, Risks)>, String> {
-    if let Some(repo) = Repository::at(Path::new(".")) {
+/// Dry-run of the risk rules and `.own-your-code.json` validation. Never mutates git state.
+pub fn check_cli(paths: &[PathBuf], staged: bool, dir: Option<&Path>) -> Result<(), String> {
+    let git = Git::plain();
+    let start = dir.unwrap_or_else(|| Path::new("."));
+    let repo = Repository::at(start, &git);
+    let settings_root = repo.as_ref().map_or(start, |repo| repo.root.as_path());
+    let settings_text = read(&settings_root.join(".own-your-code.json"))?;
+    let warnings = validate_settings(&settings_text);
+    for warning in &warnings {
+        eprintln!("Warning: {warning}");
+    }
+    let settings: Value = if settings_text.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(settings_text.trim_start_matches('\u{feff}')).unwrap_or(Value::Null)
+    };
+    let rules = Rules::new(&settings);
+
+    let mut findings = Vec::new();
+    if !paths.is_empty() {
+        for path in paths {
+            let full = if path.is_absolute() { path.clone() } else { start.join(path) };
+            let content =
+                fs::read(&full).map_err(|e| format!("Cannot read {}: {e}", short(&full)))?;
+            if content.contains(&0) {
+                continue;
+            }
+            let display = full
+                .strip_prefix(settings_root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            for (index, text) in String::from_utf8_lossy(&content).lines().enumerate() {
+                if let Some(label) = rules.risk_of(&display, text) {
+                    findings.push((format!("{display}:{}", index + 1), label.into_owned()));
+                }
+            }
+        }
+    } else {
+        let repo = repo.ok_or("Not inside a Git repository. Pass files to check them directly.")?;
+        let commit = if staged {
+            Commit {
+                folder: repo.root.clone(),
+                added: Vec::new(),
+                takes_tracked: false,
+                is_answered: false,
+            }
+        } else {
+            Commit {
+                folder: repo.root.clone(),
+                added: vec![":/".to_string()],
+                takes_tracked: true,
+                is_answered: false,
+            }
+        };
+        let risky = find_risky_lines(&repo, &commit, &rules, &git)
+            .ok_or("Cannot inspect changes in this Git repository.")?;
+        for (line, label) in risky {
+            let prefix = if line.is_added { "+" } else { "-" };
+            findings.push((format!("{prefix} {}:{}", line.path, line.number), label));
+        }
+    }
+
+    if findings.is_empty() {
+        say("No high-risk changes found.");
+    } else {
+        for (place, label) in &findings {
+            say(&format!("{place}  {label}"));
+        }
+    }
+    if !warnings.is_empty() {
+        return Err("Fix the warnings in .own-your-code.json above.".into());
+    }
+    Ok(())
+}
+
+/// Lists open items in `.understanding/debt.md`, high risk first then oldest first, with a 30-day
+/// summary.
+pub fn debt(dir: Option<&Path>) -> Result<(), String> {
+    let git = Git::plain();
+    let start = dir.unwrap_or_else(|| Path::new("."));
+    let root = Repository::at(start, &git).map_or_else(|| start.to_path_buf(), |repo| repo.root);
+    let text = read(&root.join(DEBT))?;
+    if text.trim().is_empty() {
+        say("No open understanding debt.");
+        return Ok(());
+    }
+    let parsed = parse_debt(&text);
+    if parsed.open.is_empty() {
+        say("No open understanding debt.");
+    } else {
+        for item in &parsed.open {
+            say(&item.raw);
+        }
+    }
+    let opened = parsed.opened_30d;
+    let paid = parsed.paid_30d;
+    say(&format!("\nLast 30 days: {opened} opened, {paid} paid."));
+    if opened > paid {
+        say("More debt was opened than paid in the last 30 days.");
+    }
+    Ok(())
+}
+
+/// Count of (open items, high-risk open items) in `.understanding/debt.md`, if any are open.
+pub fn open_debt_summary(repo_root: &Path) -> Option<(usize, usize)> {
+    let text = read(&repo_root.join(DEBT)).ok()?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    let parsed = parse_debt(&text);
+    if parsed.open.is_empty() {
+        return None;
+    }
+    let high = parsed.open.iter().filter(|item| item.risk_rank == 0).count();
+    Some((parsed.open.len(), high))
+}
+
+struct DebtItem {
+    risk_rank: u8,
+    date: String,
+    raw: String,
+}
+
+struct ParsedDebt {
+    open: Vec<DebtItem>,
+    opened_30d: usize,
+    paid_30d: usize,
+}
+
+fn parse_debt(text: &str) -> ParsedDebt {
+    let today = Local::now().date_naive();
+    let cutoff = today.checked_sub_days(Days::new(30)).unwrap_or(today);
+    let mut open = Vec::new();
+    let mut opened_30d = 0;
+    let mut paid_30d = 0;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let (is_open, rest) = if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
+            (true, rest)
+        } else if let Some(rest) = trimmed.strip_prefix("- [x] ").or(trimmed.strip_prefix("- [X] "))
+        {
+            (false, rest)
+        } else {
+            continue;
+        };
+        let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
+        let date_str = parts.first().copied().unwrap_or_default();
+        if NaiveDate::parse_from_str(date_str, "%Y-%m-%d").is_ok_and(|date| date >= cutoff) {
+            opened_30d += 1;
+        }
+        if is_open {
+            let risk = parts.get(1).copied().unwrap_or_default().to_ascii_lowercase();
+            let risk_rank = match risk.as_str() {
+                "high" => 0,
+                "medium" => 1,
+                _ => 2,
+            };
+            open.push(DebtItem { risk_rank, date: date_str.to_string(), raw: trimmed.to_string() });
+        } else if let Some(paid_date) = extract_paid_date(trimmed)
+            && paid_date >= cutoff
+        {
+            paid_30d += 1;
+        }
+    }
+    open.sort_by(|a, b| a.risk_rank.cmp(&b.risk_rank).then_with(|| a.date.cmp(&b.date)));
+    ParsedDebt { open, opened_30d, paid_30d }
+}
+
+fn extract_paid_date(line: &str) -> Option<NaiveDate> {
+    let (_, after) = line.rsplit_once("(paid ")?;
+    let date = after.split(')').next()?.trim();
+    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
+}
+
+/// What is paused in the target folder. If nothing is, this says so and returns None.
+fn paused_here(dir: Option<&Path>) -> Result<Option<(Repository, Risks)>, String> {
+    let git = Git::plain();
+    let folder = dir.unwrap_or_else(|| Path::new("."));
+    if let Some(repo) = Repository::at(folder, &git) {
         let paused = Risks::load(&repo.paused)?;
         if !paused.places.is_empty() {
             return Ok(Some((repo, paused)));
@@ -545,15 +905,35 @@ fn paused_here() -> Result<Option<(Repository, Risks)>, String> {
 }
 
 fn mark_as_seen(repo: &Repository, paused: &Risks) -> Result<(), String> {
-    append(&repo.seen, &(paused.hashes.join("\n") + "\n"))?;
+    record_seen(&repo.seen, &paused.hashes)?;
     // If this fails, the next `explained` does the same again, and that does no harm.
     let _ = fs::remove_file(&repo.paused);
     Ok(())
 }
 
+/// Records seen hashes and prunes the file when it grows large so `.git/own-your-code-seen` stays
+/// bounded.
+fn record_seen(path: &Path, hashes: &[String]) -> Result<(), String> {
+    if hashes.is_empty() {
+        return Ok(());
+    }
+    let old = read(path)?;
+    let existing: Vec<&str> = old.split_whitespace().collect();
+    if existing.len() + hashes.len() > MAX_SEEN_LINES {
+        let keep_from = existing.len().saturating_sub(KEEP_SEEN_LINES);
+        let mut lines: Vec<&str> = existing[keep_from..].to_vec();
+        lines.extend(hashes.iter().map(String::as_str));
+        let text = lines.join("\n") + "\n";
+        return files::write(path, text.as_bytes());
+    }
+    append(path, &(hashes.join("\n") + "\n"))
+}
+
 /// Adds items to the list of the understanding-debt skill. It is private, so git must not see it.
 fn add_debt(repo: &Repository, items: &str) -> Result<(), String> {
-    let exclude = git(&repo.root, "rev-parse --git-path info/exclude", &[])
+    let git = Git::plain();
+    let exclude = git
+        .run(&repo.root, "rev-parse --git-path info/exclude", &[])
         .ok_or("Cannot ask git where info/exclude is")?;
     let exclude = repo.root.join(exclude.trim());
     if !read(&exclude)?.lines().any(|line| line.trim() == ".understanding/") {

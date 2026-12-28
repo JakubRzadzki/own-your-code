@@ -7,6 +7,7 @@ mod config;
 mod files;
 mod install;
 mod json_file;
+mod look;
 mod menu;
 mod reminder;
 mod risk;
@@ -27,9 +28,13 @@ use steps::Plan;
 #[command(
     version,
     about = "Understand AI-written code before you ship it.",
-    after_help = "Run it without a command to get the menu."
+    after_help = "Run it without a command to get the menu.",
+    styles = look::help_styles()
 )]
 struct Cli {
+    /// Run as if started in this folder
+    #[arg(short = 'C', long = "dir", value_name = "FOLDER", global = true, hide = true)]
+    dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -51,6 +56,16 @@ enum Command {
     },
     /// Show what is installed, where, and how strict it is
     Status,
+    /// Preview which changes count as high risk and check .own-your-code.json
+    Check {
+        /// Check only what is staged for commit
+        #[arg(long, conflicts_with = "paths")]
+        staged: bool,
+        /// Specific files to check instead of uncommitted git changes
+        paths: Vec<PathBuf>,
+    },
+    /// List open items in .understanding/debt.md
+    Debt,
     /// Strict mode: the paused code has been explained
     Explained,
     /// Strict mode: commit without explaining, and write down why
@@ -93,13 +108,18 @@ fn main() {
         }
     }
 
-    let result = match Cli::parse().command {
+    look::respect_no_color();
+    let cli = Cli::parse();
+    let dir = cli.dir.as_deref();
+    let result = match cli.command {
         None => menu::run(),
         Some(Command::Install { target, mode }) => install(target, mode),
         Some(Command::Uninstall { target }) => uninstall(target),
         Some(Command::Status) => install::status(),
-        Some(Command::Explained) => reminder::explained(),
-        Some(Command::Skip { reason }) => reminder::skip(&reason.join(" ")),
+        Some(Command::Check { staged, paths }) => reminder::check_cli(&paths, staged, dir),
+        Some(Command::Debt) => reminder::debt(dir),
+        Some(Command::Explained) => reminder::explained(dir),
+        Some(Command::Skip { reason }) => reminder::skip(&reason.join(" "), dir),
     };
     if let Err(problem) = result {
         eprintln!("{problem}");

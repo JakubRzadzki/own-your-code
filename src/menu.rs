@@ -5,11 +5,12 @@ use std::env;
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 
-use console::{Term, measure_text_width, style, truncate_str};
+use console::{Term, measure_text_width, truncate_str};
 
 use crate::agents::{AGENTS, Agent, Hook};
 use crate::config::{Config, Mode};
 use crate::install::{self, found, project};
+use crate::look::{self, Mood};
 
 const WITHOUT_MENU: &str = "Use a command instead, for example:
 
@@ -20,12 +21,9 @@ pub fn run() -> Result<(), String> {
         return Err(format!("The menu needs a terminal. {WITHOUT_MENU}"));
     }
 
-    // console and cliclack respect NO_COLOR, but let CLICOLOR_FORCE win over it.
-    if env::var_os("NO_COLOR").is_some() {
-        console::set_colors_enabled(false);
-    }
-
-    cliclack::intro(format!("own-your-code {}", env!("CARGO_PKG_VERSION"))).map_err(stopped)?;
+    cliclack::set_theme(look::Hoo);
+    look::welcome();
+    cliclack::intro("Hi, I'm Hoo. Who understands this code?").map_err(stopped)?;
 
     let repository = ask_place()?;
     let installed = match &repository {
@@ -46,21 +44,20 @@ pub fn run() -> Result<(), String> {
         } else {
             "Everything is already set up."
         };
-        return finish(text, &plan.notes);
+        return finish(Mood::Awake, text, &plan.notes);
     }
 
-    let lines: Vec<String> = plan.lines().iter().map(|line| coloured(line)).collect();
-    cliclack::note("Plan", lines.join("\n")).map_err(stopped)?;
+    look::show_plan(&plan.lines());
 
     let question = if !agents.is_empty() {
         "Go ahead?"
     } else if repository.is_none() {
         "Remove own-your-code completely?"
     } else {
-        "Remove own-your-code from this repository?"
+        "Remove it from this repository?"
     };
     if !cliclack::confirm(question).initial_value(true).interact().map_err(stopped)? {
-        return finish("Nothing was changed.", &[]);
+        return finish(Mood::Asleep, "Nothing was changed.", &[]);
     }
 
     plan.run()?;
@@ -69,9 +66,14 @@ pub fn run() -> Result<(), String> {
     } else if agents.is_empty() {
         "Done. own-your-code is removed."
     } else {
-        "Done. Run own-your-code again to change it, own-your-code status to see it."
+        "Done. Run own-your-code again to change it."
     };
-    finish(text, &plan.notes)
+    let mood = if agents.is_empty() { Mood::Asleep } else { Mood::Happy };
+    finish(mood, text, &plan.notes)?;
+    if repository.is_none() && !agents.is_empty() {
+        look::celebrate();
+    }
+    Ok(())
 }
 
 /// Asks one question, for the commands that change something.
@@ -82,6 +84,7 @@ pub fn ask(question: &str) -> Result<bool, String> {
                 .into(),
         );
     }
+    cliclack::set_theme(look::Hoo);
     cliclack::confirm(question).initial_value(true).interact().map_err(stopped)
 }
 
@@ -165,21 +168,10 @@ fn fit(label: &str, hint: &str) -> (String, String) {
     (label, hint.to_string())
 }
 
-/// One line of the plan. The sign in front is green for new, red for removed, else yellow.
-fn coloured(line: &str) -> String {
-    let (sign, change) = line.split_once(' ').unwrap_or(("", line));
-    let sign = match sign {
-        "+" => style(sign).green(),
-        "-" => style(sign).red(),
-        _ => style(sign).yellow(),
-    };
-    format!("{sign} {change}")
-}
-
 /// The end of the menu, and below it what the user still has to do. That part has no frame, so
 /// that commands and settings can be copied out of it.
-fn finish(text: &str, notes: &[String]) -> Result<(), String> {
-    cliclack::outro(text).map_err(stopped)?;
+fn finish(mood: Mood, text: &str, notes: &[String]) -> Result<(), String> {
+    cliclack::outro(format!("{} {text}", mood.face())).map_err(stopped)?;
     if !notes.is_empty() {
         eprintln!("\nStill to do by hand:\n\n{}", notes.join("\n\n"));
     }
@@ -189,7 +181,7 @@ fn finish(text: &str, notes: &[String]) -> Result<(), String> {
 /// The message after an error of cliclack.
 fn stopped(error: io::Error) -> String {
     match error.kind() {
-        // Esc or Ctrl+C. cliclack has already shown "Operation cancelled." and the cursor.
+        // Esc or Ctrl+C. Hoo already sleeps in the last line, and the cursor is back.
         io::ErrorKind::Interrupted => "Nothing was changed.".to_string(),
         // Some terminals look like one but do not give us the keys, like Git Bash on Windows.
         _ => format!("The menu does not work in this terminal: {error}\n{WITHOUT_MENU}"),

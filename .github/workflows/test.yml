@@ -2,9 +2,10 @@ name: Test
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
   workflow_call: # release.yml runs these tests before it publishes
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -8,7 +8,7 @@
     {
       "name": "own-your-code",
       "source": "./plugin",
-      "description": "Plan first, explain it back, track what you still don't understand."
+      "description": "Plan first, explain it back, track what you still don't understand, and keep project notes."
     }
   ]
 }

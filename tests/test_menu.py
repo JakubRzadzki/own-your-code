@@ -139,16 +139,18 @@ class MenuTest(unittest.TestCase):
             # WT_SESSION means Windows Terminal: it gets the same symbols as Linux and macOS.
             self.env |= {"SYSTEMROOT": os.environ["SYSTEMROOT"], "WT_SESSION": "test"}
 
-    def menu(self, *answers, command=(str(PROGRAM),), folder=None, columns=80, **variables):
+    def menu(self, *answers, command=None, folder=None, rows=40, columns=80, **variables):
         """Goes through the menu. ("Which agents?", DOWN, SPACE) presses both keys there."""
         if WINDOWS and winpty is None:
             self.skipTest("needs pywinpty")
         start = winpty.PtyProcess.spawn if WINDOWS else UnixTerminal
+        env = self.env | variables
+        env = {key: value for key, value in env.items() if value is not None}
         terminal = start(
-            list(command),
+            list(command or (str(PROGRAM),)),
             cwd=str(folder or self.home),
-            env=self.env | variables,
-            dimensions=(40, columns),
+            env=env,
+            dimensions=(rows, columns),
         )
         self.addCleanup(terminal.close, force=True)
         menu = Menu(terminal)
@@ -169,10 +171,10 @@ class MenuTest(unittest.TestCase):
         return (self.home / skill).exists()
 
     def test_found_agents_are_selected_and_yes_installs_them(self):
-        menu = self.menu(("◼ Kiro", ENTER), ("● Remind", ENTER), ("Go ahead?", ENTER))
+        menu = self.menu(("■ Kiro", ENTER), ("● Remind", ENTER), ("Go ahead?", ENTER))
         self.assertEqual(menu.code, 0)
-        self.assertIn("◻ Claude Code         not found", menu.text())
-        self.assertIn("◻ Cursor (Grok Build) not found", menu.text())
+        self.assertIn("□ Claude Code         not found", menu.text())
+        self.assertIn("□ Cursor (Grok Build) not found", menu.text())
         self.assertTrue(self.is_installed(".kiro/skills/explain-back/SKILL.md"))
         self.assertFalse(self.is_installed(".claude"))
         self.assertEqual(self.mode(), "remind")
@@ -180,7 +182,7 @@ class MenuTest(unittest.TestCase):
     def test_an_agent_that_was_not_found_can_be_selected(self):
         self.menu(
             ("Which agents?", DOWN, SPACE),
-            ("◼ Claude Code", ENTER),
+            ("■ Claude Code", ENTER),
             ("How strict?", ENTER),
             ("Go ahead?", ENTER),
         )
@@ -207,14 +209,14 @@ class MenuTest(unittest.TestCase):
     def test_a_second_run_starts_from_the_current_settings(self):
         (self.home / ".claude").mkdir()
         self.menu(
-            ("◼ Claude Code", SPACE),
-            ("◻ Claude Code", ENTER),
+            ("■ Claude Code", SPACE),
+            ("□ Claude Code", ENTER),
             ("How strict?", DOWN),
             ("● Strict", ENTER),
             ("Go ahead?", ENTER),
         )
-        second = self.menu(("◼ Kiro", ENTER), ("● Strict", ENTER))
-        self.assertIn("◻ Claude Code         found", second.text())
+        second = self.menu(("■ Kiro", ENTER), ("● Strict", ENTER))
+        self.assertIn("□ Claude Code         found", second.text())
         self.assertIn("Everything is already set up.", second.text())
         self.assertEqual(second.code, 0)
 
@@ -232,8 +234,8 @@ class MenuTest(unittest.TestCase):
         (self.home / ".claude").mkdir()
         self.install()
         self.menu(
-            ("◼ Claude Code", SPACE),
-            ("◻ Claude Code", ENTER),
+            ("■ Claude Code", SPACE),
+            ("□ Claude Code", ENTER),
             ("How strict?", ENTER),
             ("Go ahead?", ENTER),
         )
@@ -243,13 +245,13 @@ class MenuTest(unittest.TestCase):
     def test_selecting_nobody_removes_everything(self):
         self.install()
         menu = self.menu(
-            ("◼ Kiro", SPACE), ("◻ Kiro", ENTER), ("Remove own-your-code completely?", ENTER)
+            ("■ Kiro", SPACE), ("□ Kiro", ENTER), ("Remove own-your-code completely?", ENTER)
         )
         self.assertEqual(menu.code, 0)
         self.assertEqual([path for path in self.home.rglob("*") if path.is_file()], [])
 
     def test_selecting_nobody_on_a_new_computer_does_nothing(self):
-        menu = self.menu(("◼ Kiro", SPACE), ("◻ Kiro", ENTER))
+        menu = self.menu(("■ Kiro", SPACE), ("□ Kiro", ENTER))
         self.assertEqual(menu.code, 0)
         self.assertIn("there is nothing to do", menu.text())
 
@@ -270,6 +272,8 @@ class MenuTest(unittest.TestCase):
 
     def test_no_color_turns_off_every_colour(self):
         self.assertRegex(self.menu(("Which agents?", ESC)).drawn, COLOUR)
+        # An empty NO_COLOR does not disable colours per no-color.org.
+        self.assertRegex(self.menu(("Which agents?", ESC), NO_COLOR="").drawn, COLOUR)
         # CLICOLOR_FORCE asks for colours, but NO_COLOR has to win.
         menu = self.menu(
             ("Which agents?", ENTER),
@@ -280,11 +284,52 @@ class MenuTest(unittest.TestCase):
         )
         self.assertNotRegex(menu.drawn, COLOUR)
 
+    def test_the_owl_is_there_when_there_is_room(self):
+        self.assertIn("▀", self.menu(("Which agents?", ESC)).text())
+        narrow = self.menu(("Which agents?", ESC), columns=60).text()
+        self.assertNotIn("▀", narrow)
+        self.assertIn("(o,o)", narrow)
+
+    def test_the_owl_renders_in_truecolor_in_a_vscode_panel(self):
+        # VS Code's bottom terminal panel is typically ~16-20 rows tall and sets TERM_PROGRAM=vscode
+        # without WT_SESSION or COLORTERM on Windows.
+        menu = self.menu(
+            ("Which agents?", ESC),
+            rows=18,
+            columns=85,
+            TERM_PROGRAM="vscode",
+            WT_SESSION=None,
+            COLORTERM=None,
+        )
+        self.assertIn("▀", menu.text())
+        self.assertIn("\x1b[38;2;", menu.drawn)
+
+    def test_it_uses_only_characters_that_common_fonts_have(self):
+        # A font without a character shows a box with a question mark. These are in Cascadia,
+        # Consolas and JetBrains Mono.
+        menu = self.menu(("Which agents?", ENTER), ("How strict?", ENTER), ("Go ahead?", ENTER))
+        self.assertEqual({c for c in menu.text() if ord(c) > 126} - set("╭│╰●○■□›·▀▄"), set())
+
     def test_every_option_fits_on_one_line_of_a_narrow_terminal(self):
         menu = self.menu(("Which agents?", ENTER), ("How strict?", ESC), columns=40)
         for line in menu.text().splitlines():
             if line.startswith("│"):
                 self.assertLessEqual(len(line), 40)
+
+    def test_the_question_before_removing_fits_on_one_line_too(self):
+        repository = self.home / "my-app"
+        (repository / ".git").mkdir(parents=True)
+        place = [("Where should it work?", DOWN), ("● In this repository", ENTER)]
+        self.menu(*place, ("■ Kiro", ENTER), ("Go ahead?", ENTER), folder=repository)
+        for columns in (40, 30):
+            menu = self.menu(
+                *place, ("■ Kiro", SPACE), ("□ Kiro", ENTER), ("● Yes", DOWN), ("● No", ESC),
+                folder=repository, columns=columns,
+            )
+            questions = [line for line in menu.text().splitlines() if "Remove it" in line]
+            self.assertTrue(questions)
+            for line in questions:
+                self.assertLessEqual(len(line), columns)
 
     @unittest.skipIf(WINDOWS, "Windows has no sh and no /dev/tty")
     def test_a_script_from_a_pipe_can_start_the_menu(self):
