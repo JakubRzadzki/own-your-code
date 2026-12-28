@@ -4,6 +4,22 @@ name: Real agents
 
 on:
   push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "plugin/**"
+      - "tests/real_agents.py"
+      - ".github/workflows/agents.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "plugin/**"
+      - "tests/real_agents.py"
+      - ".github/workflows/agents.yml"
   schedule:
     - cron: "17 5 * * 1"
   workflow_dispatch:

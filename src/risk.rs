@@ -1,13 +1,18 @@
 //! What counts as high risk: patterns for changed lines, and for the files they are in.
 
+use std::borrow::Cow;
+
 use regex::Regex;
 use serde_json::Value;
+
+use crate::config::Mode;
 
 /// Files that are never risky. A project can add its own with "ignore".
 const IGNORED: &str = "*.md *.txt *.rst *.lock *-lock.* *.svg *.csv *.snap *.min.* \
     test/* tests/* */test/* */tests/* test_* */test_* *.test.* *.spec.* .own-your-code.json";
 
-const COMMENT: &str = r#"^\s*(#|//|/\*|\*\s|--\s|<!--|""")"#;
+// `#` starts a comment in Python/shell/YAML, unless it is a Rust attribute (`#[tool]`, `#![...]`).
+const COMMENT: &str = r#"^\s*(#[^\[!]|#\s*$|//|/\*|\*\s|--\s|<!--|""")"#;
 
 /// What makes a changed line high risk. The first match wins.
 /// `(?x)` is like re.VERBOSE in Python: spaces and line breaks are only there for the reader.
@@ -18,9 +23,15 @@ const RISKY_LINES: [(&str, &str); 6] = [
         (?i: \b( insert\s+into | delete\s+from | merge\s+into | truncate\s+table | alter\s+table
             | drop\s+(table|column|database|index) | update\s+\S+\s+set )\b )
         | \.( saveAsTable | insertInto | writeTo | to_sql | bulk_create | deleteMany | delete_many
-            | updateMany | update_many | delete_object | put_object )\(
+            | updateMany | update_many | deleteOne | updateOne | insertOne | insertMany
+            | findOneAndUpdate | findOneAndDelete | delete_object | put_object | upsert )\s*\(
+        | \.( create | update | delete | destroy )\s*\(\s*\{
         | mode\(\s*["'](append|overwrite)
-        | \brm\s+-\w*r | \brmtree\( | \bos\.remove\( | \.unlink\("#,
+        | \bfs::( write | remove_file | remove_dir | remove_dir_all | rename )\(
+        | \bfs\.( promises\. )?( writeFile | writeFileSync | rm | rmSync | rmdir | rmdirSync
+            | unlinkSync | truncate )\(
+        | \bos\.( Remove | RemoveAll | remove )\(
+        | \brm\s+-\w*r | \brmtree\( | \.unlink\("#,
     ),
     (
         "joins, deduplicates or aggregates",
@@ -33,12 +44,25 @@ const RISKY_LINES: [(&str, &str); 6] = [
         "handles access or secrets",
         r"(?xi)
         password | passwd | secret | api_?key | access_?token | private_?key | \bjwt\b | \boauth
-        | \biam\b | assume_?role | is_?admin | authori[sz]e | authenticate | \bpermissions?\s*[:=]",
+        | \biam\b | assume_?role | is_?admin | require_?(login|auth) | login_required
+        | authori[sz]e | authenticate | \bpermissions?\s*[:=]",
     ),
     (
         "calculates money",
-        r"(?xi)
-        (^|[^a-z]) (price|cost|amount|invoice|refund|payment|billing|currency) s? ([^a-z]|$)",
+        // Handles snake_case, SCREAMING_SNAKE_CASE, camelCase and PascalCase without matching
+        // words like "accost", "costume" or "COSTLY".
+        r"(?x)
+        (?: ^ | [^a-zA-Z] )
+        (?: PRICE | COST | AMOUNT | INVOICE | REFUND | PAYMENT | BILLING | CURRENCY ) S?
+        (?: $ | [^a-zA-Z] )
+        |
+        (?: ^ | [^a-zA-Z] )
+        (?: price | cost | amount | invoice | refund | payment | billing | currency ) s?
+        (?: $ | [^a-zA-Z] | [A-Z] )
+        |
+        (?: ^ | [^a-zA-Z] | [a-z] )
+        (?: Price | Cost | Amount | Invoice | Refund | Payment | Billing | Currency ) s?
+        (?: $ | [^a-zA-Z] | [A-Z] )",
     ),
     (
         "retries, locks or transactions",
@@ -46,14 +70,27 @@ const RISKY_LINES: [(&str, &str); 6] = [
         \bretr(y|ies)\b | \block\( | \bmutex\b | \bsemaphore\b | \btransaction\b | \brollback\b
         | \bidempoten",
     ),
-    ("gives an agent a tool", r"(?x) @tool\b | @\w+\.tool\b | \bregisterTool\( | \bserver\.tool\("),
+    (
+        "gives an agent a tool",
+        r"(?x)
+        @tool\b | @\w+\.tool\b | \#\[(?:[\w:]+::)?tool\b
+        | \b( registerTool | function_tool | StructuredTool )\b | \bserver\.tool\(",
+    ),
 ];
 
 /// Files where other lines count too: every line, or only those that match the last item.
 const RISKY_FILES: [(&str, &str, &str); 3] = [
-    ("changes the database schema", "*migrations/* *migration/*", ""),
-    ("changes infrastructure", "*.tf *cloudformation*", ""),
-    ("deploys or publishes", ".github/workflows/* *.gitlab-ci.yml", "(?i)deploy|publish"),
+    ("changes the database schema", "*migrations/* *migration/* *schema.prisma *schema.sql", ""),
+    (
+        "changes infrastructure",
+        "*.tf *cloudformation* Dockerfile Dockerfile.* *docker-compose*.yml *docker-compose*.yaml *helm/*",
+        "",
+    ),
+    (
+        "deploys or publishes",
+        ".github/workflows/* *.gitlab-ci.yml",
+        r"(?i)deploy|publish|gh\s+release",
+    ),
 ];
 
 /// The patterns above, ready to use. Preparing them is the slowest part of the reminder.
@@ -63,6 +100,7 @@ pub struct Rules {
     comment: Regex,
     files: Vec<(&'static str, Vec<Regex>, Regex)>,
     lines: Vec<(&'static str, Regex)>,
+    custom: Vec<(String, Regex)>,
 }
 
 impl Rules {
@@ -74,6 +112,19 @@ impl Rules {
             let items = project[key].as_array().cloned().unwrap_or_default();
             items.iter().filter_map(|item| path_pattern(item.as_str()?)).collect()
         };
+        let custom = project["patterns"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let label = item["label"].as_str()?.trim();
+                let raw = item["match"].as_str()?;
+                if label.is_empty() || raw.is_empty() {
+                    return None;
+                }
+                Some((label.to_string(), Regex::new(raw).ok()?))
+            })
+            .collect();
         let mut ignored = paths(IGNORED);
         ignored.extend(from_project("ignore"));
         Rules {
@@ -84,36 +135,124 @@ impl Rules {
                 .map(|(label, files, line)| (label, paths(files), pattern(line)))
                 .into(),
             lines: RISKY_LINES.map(|(label, line)| (label, pattern(line))).into(),
+            custom,
         }
     }
 
     /// Why this changed line is high risk. None if it is not.
-    pub fn risk_of(&self, path: &str, text: &str) -> Option<&'static str> {
+    pub fn risk_of(&self, path: &str, text: &str) -> Option<Cow<'static, str>> {
         let path_is = |patterns: &[Regex]| patterns.iter().any(|pattern| pattern.is_match(path));
 
         if text.trim().is_empty() {
             return None;
         }
         if path_is(&self.high) {
-            return Some("marked as high risk in this project");
+            return Some(Cow::Borrowed("marked as high risk in this project"));
         }
         if path_is(&self.ignored) || self.comment.is_match(text) {
             return None;
         }
+        for (label, line) in &self.custom {
+            if line.is_match(text) {
+                return Some(Cow::Owned(label.clone()));
+            }
+        }
         for (label, paths, line) in &self.files {
             if path_is(paths) && line.is_match(text) {
-                return Some(label);
+                return Some(Cow::Borrowed(label));
             }
         }
         // os.path.join(a, b) puts a path together. Only a join of tables is risky.
         let text = text.replace("path.join(", "path(");
         for (label, line) in &self.lines {
             if line.is_match(&text) {
-                return Some(label);
+                return Some(Cow::Borrowed(label));
             }
         }
         None
     }
+}
+
+/// Checks `.own-your-code.json` for syntax errors, unknown keys, or invalid patterns.
+/// Returns plain-English warnings; empty when everything is valid.
+pub fn validate_settings(text: &str) -> Vec<String> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let json: Value = match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+        Ok(value) => value,
+        Err(error) => return vec![format!(".own-your-code.json is not valid JSON: {error}")],
+    };
+    let Some(object) = json.as_object() else {
+        return vec![".own-your-code.json must be a JSON object.".to_string()];
+    };
+
+    let mut warnings = Vec::new();
+    let known = ["mode", "high", "ignore", "notes", "patterns"];
+    for key in object.keys() {
+        if !known.contains(&key.as_str()) {
+            warnings.push(format!(".own-your-code.json: unknown key \"{key}\""));
+        }
+    }
+    if let Some(mode) = object.get("mode") {
+        let valid = mode.as_str().and_then(Mode::from_name).is_some();
+        if !valid {
+            warnings.push(
+                ".own-your-code.json: \"mode\" must be \"remind\", \"strict\", or \"quiet\"."
+                    .to_string(),
+            );
+        }
+    }
+    for key in ["high", "ignore"] {
+        if let Some(value) = object.get(key) {
+            match value.as_array() {
+                None => warnings
+                    .push(format!(".own-your-code.json: \"{key}\" must be a list of paths.")),
+                Some(items) => {
+                    for item in items {
+                        match item.as_str() {
+                            None => warnings.push(format!(
+                                ".own-your-code.json: every entry in \"{key}\" must be a string."
+                            )),
+                            Some(glob) if path_pattern(glob).is_none() => warnings.push(format!(
+                                ".own-your-code.json: invalid path pattern \"{glob}\" in \"{key}\"."
+                            )),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(notes) = object.get("notes")
+        && !notes.is_string()
+    {
+        warnings.push(".own-your-code.json: \"notes\" must be a string.".to_string());
+    }
+    if let Some(patterns) = object.get("patterns") {
+        match patterns.as_array() {
+            None => warnings.push(
+                ".own-your-code.json: \"patterns\" must be a list of {\"label\", \"match\"} objects."
+                    .to_string(),
+            ),
+            Some(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    let label = item["label"].as_str().unwrap_or_default().trim();
+                    let raw = item["match"].as_str().unwrap_or_default();
+                    if label.is_empty() || raw.is_empty() {
+                        warnings.push(format!(
+                            ".own-your-code.json: patterns[{index}] needs non-empty \"label\" and \"match\" strings."
+                        ));
+                    } else if let Err(error) = Regex::new(raw) {
+                        warnings.push(format!(
+                            ".own-your-code.json: patterns[{index}] has an invalid regex: {error}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    warnings
 }
 
 /// For the patterns that are written in this program. If one is broken, that is a bug.
@@ -170,5 +309,67 @@ mod tests {
         assert!(matches("[ab-d].py", "c.py") && !matches("[!ab-d].py", "c.py"));
         assert!(matches("[]].py", "].py") && matches("[x.py", "[x.py"));
         assert_eq!(matches("*.PY", "load.py"), cfg!(windows));
+    }
+
+    #[test]
+    fn money_matches_camelcase_without_false_positives() {
+        let rules = Rules::new(&Value::Null);
+        for risky in [
+            "const totalPrice = qty * unitPrice;",
+            "const paymentIntent = await stripe.create();",
+            "let refundAmount = getInvoiceTotal(billingCycle);",
+            "MAX_AMOUNT = 100",
+            "total_cost = 0",
+        ] {
+            assert_eq!(
+                rules.risk_of("app.ts", risky).as_deref(),
+                Some("calculates money"),
+                "{risky}"
+            );
+        }
+        for safe in ["accost()", "const costume = 'owl';", "const COSTLY = false;"] {
+            assert_eq!(rules.risk_of("app.ts", safe), None, "{safe}");
+        }
+    }
+
+    #[test]
+    fn orm_fs_and_rust_attributes_are_detected() {
+        let rules = Rules::new(&Value::Null);
+        assert_eq!(
+            rules
+                .risk_of("routes/tickets.js", "await db.ticket.create({ data: { eventId } });")
+                .as_deref(),
+            Some("writes or deletes data")
+        );
+        assert_eq!(
+            rules
+                .risk_of("routes/tickets.js", "app.post('/buy', requireLogin, handler)")
+                .as_deref(),
+            Some("handles access or secrets")
+        );
+        assert_eq!(
+            rules.risk_of("src/files.rs", "fs::remove_file(&path)?;").as_deref(),
+            Some("writes or deletes data")
+        );
+        assert_eq!(
+            rules.risk_of("src/mcp.rs", "#[rmcp::tool(description = \"run\")]").as_deref(),
+            Some("gives an agent a tool")
+        );
+        assert_eq!(rules.risk_of("job.py", "# DELETE FROM users"), None);
+    }
+
+    #[test]
+    fn custom_patterns_and_validation() {
+        let text = r#"{"mode": "strict", "patterns": [{"label": "touches ledger", "match": "LedgerEntry\\."}]}"#;
+        let json: Value = serde_json::from_str(text).unwrap();
+        let rules = Rules::new(&json);
+        assert_eq!(
+            rules.risk_of("app.py", "LedgerEntry.post(x)").as_deref(),
+            Some("touches ledger")
+        );
+        assert!(validate_settings(text).is_empty());
+        assert!(!validate_settings("{broken").is_empty());
+        assert!(!validate_settings(r#"{"mode": "loud", "ignored": ["a"]}"#).is_empty());
+        assert!(!validate_settings(r#"{"patterns": [{"label": "x", "match": "["}]}"#).is_empty());
     }
 }

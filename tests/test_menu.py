@@ -139,16 +139,18 @@ class MenuTest(unittest.TestCase):
             # WT_SESSION means Windows Terminal: it gets the same symbols as Linux and macOS.
             self.env |= {"SYSTEMROOT": os.environ["SYSTEMROOT"], "WT_SESSION": "test"}
 
-    def menu(self, *answers, command=(str(PROGRAM),), folder=None, columns=80, **variables):
+    def menu(self, *answers, command=None, folder=None, rows=40, columns=80, **variables):
         """Goes through the menu. ("Which agents?", DOWN, SPACE) presses both keys there."""
         if WINDOWS and winpty is None:
             self.skipTest("needs pywinpty")
         start = winpty.PtyProcess.spawn if WINDOWS else UnixTerminal
+        env = self.env | variables
+        env = {key: value for key, value in env.items() if value is not None}
         terminal = start(
-            list(command),
+            list(command or (str(PROGRAM),)),
             cwd=str(folder or self.home),
-            env=self.env | variables,
-            dimensions=(40, columns),
+            env=env,
+            dimensions=(rows, columns),
         )
         self.addCleanup(terminal.close, force=True)
         menu = Menu(terminal)
@@ -270,6 +272,8 @@ class MenuTest(unittest.TestCase):
 
     def test_no_color_turns_off_every_colour(self):
         self.assertRegex(self.menu(("Which agents?", ESC)).drawn, COLOUR)
+        # An empty NO_COLOR does not disable colours per no-color.org.
+        self.assertRegex(self.menu(("Which agents?", ESC), NO_COLOR="").drawn, COLOUR)
         # CLICOLOR_FORCE asks for colours, but NO_COLOR has to win.
         menu = self.menu(
             ("Which agents?", ENTER),
@@ -285,6 +289,20 @@ class MenuTest(unittest.TestCase):
         narrow = self.menu(("Which agents?", ESC), columns=60).text()
         self.assertNotIn("▀", narrow)
         self.assertIn("(o,o)", narrow)
+
+    def test_the_owl_renders_in_truecolor_in_a_vscode_panel(self):
+        # VS Code's bottom terminal panel is typically ~16-20 rows tall and sets TERM_PROGRAM=vscode
+        # without WT_SESSION or COLORTERM on Windows.
+        menu = self.menu(
+            ("Which agents?", ESC),
+            rows=18,
+            columns=85,
+            TERM_PROGRAM="vscode",
+            WT_SESSION=None,
+            COLORTERM=None,
+        )
+        self.assertIn("▀", menu.text())
+        self.assertIn("\x1b[38;2;", menu.drawn)
 
     def test_it_uses_only_characters_that_common_fonts_have(self):
         # A font without a character shows a box with a question mark. These are in Cascadia,

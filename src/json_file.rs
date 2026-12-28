@@ -25,17 +25,23 @@ type Way = Vec<(usize, usize)>;
 pub fn add(text: &str, hook: &Value) -> Option<String> {
     let ways = find_ours(text, hook)?;
     let mut text = text.to_string();
-    if ways.is_empty() {
-        let open = skip(&text, 0, "");
-        merge(&mut text, open, hook);
-    }
+    let expected_event =
+        hook["hooks"].as_object().and_then(|events| events.keys().next()).map(String::as_str);
+    let keep = ways.iter().position(|way| {
+        let event_key = &items(&text, way[1].0)[way[1].1].key;
+        expected_event == Some(event_key.as_str())
+    });
     // From the last to the first, so that the positions of the earlier ones stay right.
     for (number, way) in ways.iter().enumerate().rev() {
-        if number == 0 {
+        if keep == Some(number) {
             update(&mut text, way, hook);
         } else {
             cut(&mut text, way);
         }
+    }
+    if keep.is_none() {
+        let open = skip(&text, 0, "");
+        merge(&mut text, open, hook);
     }
     Some(text)
 }
@@ -66,8 +72,55 @@ pub fn same_without_hook(one: &str, other: &str, hook: &Value) -> bool {
 }
 
 /// Has somebody pasted our hook into a file that we cannot read, for example because of comments?
+/// Ignores hooks that are commented out with `//` or `/* ... */`.
 pub fn is_pasted(text: &str) -> bool {
-    calls_us(text) && serde_json::from_str::<Value>(text).is_err()
+    serde_json::from_str::<Value>(text).is_err() && calls_us(&strip_comments(text))
+}
+
+fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_string = false;
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            if ch == '\\' {
+                if let Some(escaped) = chars.next() {
+                    out.push(escaped);
+                }
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match (ch, chars.peek().copied()) {
+            ('"', _) => {
+                in_string = true;
+                out.push(ch);
+            }
+            ('/', Some('/')) => {
+                chars.next();
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut prev = '\0';
+                for next in chars.by_ref() {
+                    if prev == '*' && next == '/' {
+                        break;
+                    }
+                    prev = next;
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Does this start our program? The name alone does not say much: it is also in the path of a script
@@ -418,8 +471,22 @@ mod tests {
     #[test]
     fn finds_our_hook_in_a_file_with_comments() {
         assert!(is_pasted(&text("// mine\n{\"command\": \"'OURS'\"}")));
-        assert!(is_pasted(r"// mine {'C:\\Users\\x\\.own-your-code\\bin\\own-your-code.exe'}"));
+        assert!(is_pasted(
+            r"// mine
+{'C:\\Users\\x\\.own-your-code\\bin\\own-your-code.exe'}"
+        ));
+        assert!(!is_pasted(&text("// commented out: \"OURS\"\n{}")));
+        assert!(!is_pasted(&text("/* \"OURS\" */\n{}")));
         assert!(!is_pasted("// see /src/own-your-code\n{}"));
         assert!(!is_pasted(&text(r#"{"allowed": ["OURS"]}"#)));
+    }
+
+    #[test]
+    fn moves_a_hook_from_a_stale_event_key_to_the_expected_one() {
+        let before = text(r#"{"hooks": {"OldEvent": [{"hooks": [{"command": "OURS"}]}]}}"#);
+        let after = add(&before, &in_group()).unwrap();
+        let parsed: Value = serde_json::from_str(&after).unwrap();
+        assert!(parsed["hooks"].get("OldEvent").is_none(), "{after}");
+        assert!(parsed["hooks"]["Before"].is_array(), "{after}");
     }
 }
