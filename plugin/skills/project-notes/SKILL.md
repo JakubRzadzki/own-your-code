@@ -41,7 +41,7 @@ The main note:
 ````markdown
 ---
 repo: github.com/me/shop
-commit: 1a2b3c4
+commit: "1a2b3c4"
 updated: 2026-12-28
 tags: [project]
 ---
@@ -70,6 +70,7 @@ What was chosen, instead of what, and why. Only decisions with a visible reason 
 ## My notes
 ````
 
+- Keep the quotes around `commit`. Without them, `1234567` or `12e4567` is read as a number.
 - Point to code as `path/file.py`, `function()`. Leave out line numbers, they are wrong after the next commit.
 - Link notes with `[[...]]` in both directions. No note without a link to the main note.
 - Use callouts only for the summary, warnings and open questions.
