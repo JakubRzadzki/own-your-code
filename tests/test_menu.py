@@ -298,6 +298,21 @@ class MenuTest(unittest.TestCase):
             if line.startswith("│"):
                 self.assertLessEqual(len(line), 40)
 
+    def test_the_question_before_removing_fits_on_one_line_too(self):
+        repository = self.home / "my-app"
+        (repository / ".git").mkdir(parents=True)
+        place = [("Where should it work?", DOWN), ("● In this repository", ENTER)]
+        self.menu(*place, ("■ Kiro", ENTER), ("Go ahead?", ENTER), folder=repository)
+        for columns in (40, 30):
+            menu = self.menu(
+                *place, ("■ Kiro", SPACE), ("□ Kiro", ENTER), ("● Yes", DOWN), ("● No", ESC),
+                folder=repository, columns=columns,
+            )
+            questions = [line for line in menu.text().splitlines() if "Remove it" in line]
+            self.assertTrue(questions)
+            for line in questions:
+                self.assertLessEqual(len(line), columns)
+
     @unittest.skipIf(WINDOWS, "Windows has no sh and no /dev/tty")
     def test_a_script_from_a_pipe_can_start_the_menu(self):
         # As in curl ... | sh: stdin is the script, so install.sh takes the keys from /dev/tty.

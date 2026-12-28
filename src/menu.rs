@@ -54,7 +54,7 @@ pub fn run() -> Result<(), String> {
     } else if repository.is_none() {
         "Remove own-your-code completely?"
     } else {
-        "Remove own-your-code from this repository?"
+        "Remove it from this repository?"
     };
     if !cliclack::confirm(question).initial_value(true).interact().map_err(stopped)? {
         return finish(Mood::Asleep, "Nothing was changed.", &[]);
@@ -181,7 +181,7 @@ fn finish(mood: Mood, text: &str, notes: &[String]) -> Result<(), String> {
 /// The message after an error of cliclack.
 fn stopped(error: io::Error) -> String {
     match error.kind() {
-        // Esc or Ctrl+C. cliclack has already shown "Operation cancelled." and the cursor.
+        // Esc or Ctrl+C. Hoo already sleeps in the last line, and the cursor is back.
         io::ErrorKind::Interrupted => "Nothing was changed.".to_string(),
         // Some terminals look like one but do not give us the keys, like Git Bash on Windows.
         _ => format!("The menu does not work in this terminal: {error}\n{WITHOUT_MENU}"),

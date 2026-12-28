@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use clap::builder::styling::{Ansi256Color, Color, Style as HelpStyle, Styles};
 use cliclack::{Theme, ThemeState};
-use console::{Style, Term, measure_text_width, style};
+use console::{Style, Term, measure_text_width, style, truncate_str};
 
 type Rgb = (u8, u8, u8);
 
@@ -364,6 +364,11 @@ fn symbols() -> Symbols {
 /// The menu in the colours of the owl.
 pub struct Hoo;
 
+/// Cuts what does not fit. The menu is drawn again after every key, so no line of it may wrap.
+fn one_line(text: &str) -> String {
+    truncate_str(text, Term::stderr().size().1.into(), "...").into_owned()
+}
+
 fn is_open(state: &ThemeState) -> bool {
     matches!(state, ThemeState::Active | ThemeState::Error(_))
 }
@@ -429,7 +434,8 @@ impl Theme for Hoo {
     }
 
     fn format_header(&self, state: &ThemeState, prompt: &str) -> String {
-        format!("{}  {}\n", self.state_symbol(state), style(prompt).bold())
+        let line = format!("{}  {}", self.state_symbol(state), style(prompt).bold());
+        one_line(&line) + "\n"
     }
 
     fn format_footer_with_message(&self, state: &ThemeState, message: &str) -> String {
@@ -441,7 +447,6 @@ impl Theme for Hoo {
             ThemeState::Cancel => format!("{end}  {}\n", Mood::Asleep.face()),
             ThemeState::Error(problem) => format!("{end}  {problem}\n"),
             ThemeState::Active => {
-                // The menu is drawn again after every key, so this must never need a second line.
                 let room = usize::from(Term::stderr().size().1).saturating_sub(4);
                 let space = if message.is_empty() { "" } else { "  " };
                 let width = measure_text_width(message) + space.len();
@@ -450,7 +455,7 @@ impl Theme for Hoo {
                 } else {
                     ""
                 };
-                format!("{end}  {message}{space}{}\n", style(keys).color256(GREY))
+                one_line(&format!("{end}  {message}{space}{}", style(keys).color256(GREY))) + "\n"
             }
         }
     }
