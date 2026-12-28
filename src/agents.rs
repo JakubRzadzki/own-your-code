@@ -279,7 +279,7 @@ impl Agent {
 
     /// Is this agent on this computer?
     pub fn is_found(&self) -> bool {
-        self.programs.iter().any(|name| find_program(name).is_some())
+        self.programs.iter().any(|name| find_program(name).is_some_and(|file| runs_here(&file)))
             || self.folder().is_dir()
             || self.moved_folder().is_some() // you say where it has to go only if you use it
             || self.also_found_by.is_some_and(something_starts_with)
@@ -344,6 +344,19 @@ pub fn find_program(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// WSL adds the PATH of Windows to its own. An agent found there runs in Windows, where it does
+/// not read the files we would write in the home directory of Linux.
+fn runs_here(program: &Path) -> bool {
+    env::var_os("WSL_DISTRO_NAME").is_none() || !on_windows_drive(program)
+}
+
+/// Is this inside /mnt/c or another drive of Windows?
+fn on_windows_drive(path: &Path) -> bool {
+    let Ok(rest) = path.strip_prefix("/mnt") else { return false };
+    let drive = rest.components().next().and_then(|part| part.as_os_str().to_str());
+    drive.is_some_and(|name| name.len() == 1 && name.as_bytes()[0].is_ascii_lowercase())
+}
+
 #[cfg(unix)]
 pub fn is_executable(file: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -375,6 +388,15 @@ mod tests {
         assert!(with_program(POWERSHELL, program).starts_with("& '/home/o''neil/x' hook;"));
         assert_eq!(with_program(CMD, program), "\"/home/o'neil/x\" hook");
         assert_eq!(with_program("PROGRAM", program), program);
+    }
+
+    #[test]
+    fn only_the_drives_of_windows_count_as_windows() {
+        assert!(on_windows_drive(Path::new("/mnt/c/Users/x/AppData/Roaming/npm/copilot")));
+        assert!(on_windows_drive(Path::new("/mnt/d/tools/gemini")));
+        for linux in ["/usr/bin/gemini", "/mnt/data/bin/codex", "/mnt", "/home/x/mnt/c/claude"] {
+            assert!(!on_windows_drive(Path::new(linux)), "{linux}");
+        }
     }
 
     #[test]
