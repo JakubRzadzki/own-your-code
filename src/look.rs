@@ -248,7 +248,7 @@ pub fn welcome() {
 pub fn celebrate() {
     let command = |text: &str| style(text.to_string()).color256(AMBER).to_string();
     let text = [
-        style("You are all set. Try this first:").bold().to_string(),
+        style("Try this first:").bold().to_string(),
         String::new(),
         format!("{}   say it to your agent before a commit", command("explain-back quick  ")),
         format!("{}   see what is installed", command("own-your-code status")),
