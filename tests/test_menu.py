@@ -169,10 +169,10 @@ class MenuTest(unittest.TestCase):
         return (self.home / skill).exists()
 
     def test_found_agents_are_selected_and_yes_installs_them(self):
-        menu = self.menu(("◼ Kiro", ENTER), ("● Remind", ENTER), ("Go ahead?", ENTER))
+        menu = self.menu(("■ Kiro", ENTER), ("● Remind", ENTER), ("Go ahead?", ENTER))
         self.assertEqual(menu.code, 0)
-        self.assertIn("◻ Claude Code         not found", menu.text())
-        self.assertIn("◻ Cursor (Grok Build) not found", menu.text())
+        self.assertIn("□ Claude Code         not found", menu.text())
+        self.assertIn("□ Cursor (Grok Build) not found", menu.text())
         self.assertTrue(self.is_installed(".kiro/skills/explain-back/SKILL.md"))
         self.assertFalse(self.is_installed(".claude"))
         self.assertEqual(self.mode(), "remind")
@@ -180,7 +180,7 @@ class MenuTest(unittest.TestCase):
     def test_an_agent_that_was_not_found_can_be_selected(self):
         self.menu(
             ("Which agents?", DOWN, SPACE),
-            ("◼ Claude Code", ENTER),
+            ("■ Claude Code", ENTER),
             ("How strict?", ENTER),
             ("Go ahead?", ENTER),
         )
@@ -207,14 +207,14 @@ class MenuTest(unittest.TestCase):
     def test_a_second_run_starts_from_the_current_settings(self):
         (self.home / ".claude").mkdir()
         self.menu(
-            ("◼ Claude Code", SPACE),
-            ("◻ Claude Code", ENTER),
+            ("■ Claude Code", SPACE),
+            ("□ Claude Code", ENTER),
             ("How strict?", DOWN),
             ("● Strict", ENTER),
             ("Go ahead?", ENTER),
         )
-        second = self.menu(("◼ Kiro", ENTER), ("● Strict", ENTER))
-        self.assertIn("◻ Claude Code         found", second.text())
+        second = self.menu(("■ Kiro", ENTER), ("● Strict", ENTER))
+        self.assertIn("□ Claude Code         found", second.text())
         self.assertIn("Everything is already set up.", second.text())
         self.assertEqual(second.code, 0)
 
@@ -232,8 +232,8 @@ class MenuTest(unittest.TestCase):
         (self.home / ".claude").mkdir()
         self.install()
         self.menu(
-            ("◼ Claude Code", SPACE),
-            ("◻ Claude Code", ENTER),
+            ("■ Claude Code", SPACE),
+            ("□ Claude Code", ENTER),
             ("How strict?", ENTER),
             ("Go ahead?", ENTER),
         )
@@ -243,13 +243,13 @@ class MenuTest(unittest.TestCase):
     def test_selecting_nobody_removes_everything(self):
         self.install()
         menu = self.menu(
-            ("◼ Kiro", SPACE), ("◻ Kiro", ENTER), ("Remove own-your-code completely?", ENTER)
+            ("■ Kiro", SPACE), ("□ Kiro", ENTER), ("Remove own-your-code completely?", ENTER)
         )
         self.assertEqual(menu.code, 0)
         self.assertEqual([path for path in self.home.rglob("*") if path.is_file()], [])
 
     def test_selecting_nobody_on_a_new_computer_does_nothing(self):
-        menu = self.menu(("◼ Kiro", SPACE), ("◻ Kiro", ENTER))
+        menu = self.menu(("■ Kiro", SPACE), ("□ Kiro", ENTER))
         self.assertEqual(menu.code, 0)
         self.assertIn("there is nothing to do", menu.text())
 
@@ -279,6 +279,18 @@ class MenuTest(unittest.TestCase):
             CLICOLOR_FORCE="1",
         )
         self.assertNotRegex(menu.drawn, COLOUR)
+
+    def test_the_owl_is_there_when_there_is_room(self):
+        self.assertIn("▀", self.menu(("Which agents?", ESC)).text())
+        narrow = self.menu(("Which agents?", ESC), columns=60).text()
+        self.assertNotIn("▀", narrow)
+        self.assertIn("(o,o)", narrow)
+
+    def test_it_uses_only_characters_that_common_fonts_have(self):
+        # A font without a character shows a box with a question mark. These are in Cascadia,
+        # Consolas and JetBrains Mono.
+        menu = self.menu(("Which agents?", ENTER), ("How strict?", ENTER), ("Go ahead?", ENTER))
+        self.assertEqual({c for c in menu.text() if ord(c) > 126} - set("╭│╰●○■□›·▀▄"), set())
 
     def test_every_option_fits_on_one_line_of_a_narrow_terminal(self):
         menu = self.menu(("Which agents?", ENTER), ("How strict?", ESC), columns=40)

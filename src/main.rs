@@ -7,6 +7,7 @@ mod config;
 mod files;
 mod install;
 mod json_file;
+mod look;
 mod menu;
 mod reminder;
 mod risk;
@@ -27,7 +28,8 @@ use steps::Plan;
 #[command(
     version,
     about = "Understand AI-written code before you ship it.",
-    after_help = "Run it without a command to get the menu."
+    after_help = "Run it without a command to get the menu.",
+    styles = look::help_styles()
 )]
 struct Cli {
     #[command(subcommand)]
@@ -93,6 +95,7 @@ fn main() {
         }
     }
 
+    look::respect_no_color();
     let result = match Cli::parse().command {
         None => menu::run(),
         Some(Command::Install { target, mode }) => install(target, mode),

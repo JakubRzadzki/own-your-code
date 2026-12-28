@@ -15,7 +15,7 @@ from pathlib import Path
 WINDOWS = os.name == "nt"
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / "target/debug" / ("own-your-code.exe" if WINDOWS else "own-your-code")
-SKILLS = ["explain-back", "plan-first", "understanding-debt"]
+SKILLS = ["explain-back", "plan-first", "project-notes", "understanding-debt"]
 
 # The files that belong to an agent and may hold hooks of others, and the event for our hook.
 SHARED_FILES = {
@@ -170,7 +170,7 @@ class InstallTest(unittest.TestCase):
     def test_dry_run_shows_the_plan_and_changes_nothing(self):
         (self.home / ".kiro").mkdir()
         output = self.run_program("install", "--dry-run")
-        self.assertIn("+ ~/.kiro/skills/explain-back (+2)", output)
+        self.assertIn("+ ~/.kiro/skills/explain-back (+3)", output)
         self.assertIn("+ ~/.kiro/hooks/own-your-code.json", output)
         self.assertEqual(len(self.everything()), 1)
 
@@ -755,7 +755,7 @@ class InstallTest(unittest.TestCase):
         self.assertNotIn("In this repository", self.run_program("status"))
         self.install("--project", str(repository), "--agent", "kiro")
         output = self.run_program("status", cwd=repository)
-        self.assertRegex(output, r"In this repository(.|\n)*app/.kiro/skills/explain-back \(\+2\)")
+        self.assertRegex(output, r"In this repository(.|\n)*app/.kiro/skills/explain-back \(\+3\)")
 
     def test_a_home_folder_in_git_is_not_a_project(self):
         # Some people have a repository there with their settings.

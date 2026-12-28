@@ -19,7 +19,7 @@ use crate::agents::{AGENTS, Agent, Hook, Skills, find_program};
 use crate::config::{Config, Mode, config_file, home, originals, our_folder, program, short};
 use crate::files::{self, files_in, hash_of};
 use crate::steps::{Files, Plan, Step, fold};
-use crate::{json_file, say};
+use crate::{json_file, look, say};
 
 static SKILLS: Dir = include_dir!("$CARGO_MANIFEST_DIR/plugin/skills");
 const PLUGIN: &str = include_str!("../plugin/.claude-plugin/plugin.json");
@@ -487,12 +487,15 @@ pub fn found() -> Vec<&'static Agent> {
 pub fn status() -> Result<(), String> {
     let installed = installed();
     let mode = Config::load().unwrap_or_default().mode;
-    say(&format!("own-your-code {}", env!("CARGO_PKG_VERSION")));
+    let mut top = vec![format!("own-your-code {}", env!("CARGO_PKG_VERSION"))];
     if !installed.is_empty() {
-        say(&format!("Mode: {}, {}", mode.name(), mode.meaning()));
+        top.push(format!("Mode: {}, {}", mode.name(), mode.meaning()));
     }
     if let Some(mode) = mode_of_repository() {
-        say(&format!("Mode in this repository: {}, {}", mode.name(), mode.meaning()));
+        top.push(format!("Mode in this repository: {}, {}", mode.name(), mode.meaning()));
+    }
+    for line in look::status_header(&top) {
+        say(&line);
     }
 
     say("");
@@ -504,7 +507,7 @@ pub fn status() -> Result<(), String> {
             (true, _, true) => "found, not installed",
             (true, _, false) => "not found",
         };
-        say(&format!("{:<20}{state}", agent.name));
+        say(&format!("{:<20}{}", agent.name, look::state(state)));
         for line in fold(&places) {
             say(&format!(" {line}"));
         }

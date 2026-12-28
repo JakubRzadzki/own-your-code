@@ -21,19 +21,24 @@ irm https://raw.githubusercontent.com/JakubRzadzki/own-your-code/main/install.ps
 It finds your agents, asks what you want, shows what it will change, and only then changes it:
 
 ```text
-┌  own-your-code 0.3.0
+ ,___,
+ (o,o)   own-your-code 0.3.0
+ /)_)    Understand AI-written code before you ship it.
+  " "
+
+╭  Hi, I'm Hoo. Who understands this code?
 │
-◆  Where should it work?
-│  ● For me, in every project
+●  Where should it work?
+│› ● For me, in every project
 │  ○ In this repository, for everyone who clones it
 │
-◆  Which agents?
-│  ◼ Claude Code         found
-│  ◼ Kiro                found
-│  ◻ GitHub Copilot      not found
+●  Which agents?
+│› ■ Claude Code         found
+│  ■ Kiro                found
+│  □ GitHub Copilot      not found
 │
-◆  How strict?
-│  ● Remind   pauses a risky commit once
+●  How strict?
+│› ● Remind   pauses a risky commit once
 │  ○ Strict   keeps it paused until you explain it or say why not
 │  ○ Quiet    skills only
 ```
@@ -75,6 +80,7 @@ agent   1. Wrong. dedupe() only cleans the input. The append writes the same day
 | `plan-first` | before coding | You describe the plan. It finds missing edge cases and splits the work into small steps |
 | `explain-back` | before a commit or pull request | Sorts the change by risk, asks up to 5 questions, corrects your answers. `quick` means 3 questions, high risk only |
 | `understanding-debt` | after shipping, or in a practice hour | Keeps a private list of what you did not understand and helps you rewrite it by hand |
+| `project-notes` | when you want to find your way back later | Writes notes about the project into your Obsidian vault, more of them for a bigger project, with Mermaid and draw.io diagrams. Run it again and it updates only what changed |
 
 Name a skill in the conversation, or type `/own-your-code:explain-back` in Claude Code.
 
