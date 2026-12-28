@@ -466,6 +466,13 @@ class InstallPs1Test(ScriptTest):
         self.assertIn("install.sh | sh", output)
 
     def test_prints_the_line_for_path(self):
+        if WINDOWS:
+            import winreg
+
+            # The script also looks there, and %USERPROFILE% in it becomes the home of this test.
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+                if r"%USERPROFILE%\.own-your-code\bin" in winreg.QueryValueEx(key, "Path")[0]:
+                    self.skipTest("own-your-code is in the PATH of this user")
         self.assertIn("Set-ItemProperty HKCU:\\Environment Path", self.install()[1])
 
     @unittest.skipUnless(WINDOWS and "CI" in os.environ, "changes the PATH of this user")
