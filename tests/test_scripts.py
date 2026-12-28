@@ -4,6 +4,7 @@ The scripts get a release that lies in a folder, with a small fake program in it
 temporary home folder. RealReleaseTest at the end uses the real program: release.yml runs it.
 """
 
+import contextlib
 import functools
 import hashlib
 import http.server
@@ -15,6 +16,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -84,6 +86,8 @@ class ScriptTest(unittest.TestCase):
     def setUpClass(cls):
         folder = Path(tempfile.mkdtemp())
         cls.addClassCleanup(shutil.rmtree, folder, ignore_errors=True)
+        # Without a real home folder, PowerShell 5.1 writes its cache into the folder where it starts.
+        cls.enterClassContext(contextlib.chdir(folder))
         cls.fake = folder / "fake.exe"
         rustc = ["rustc", "--crate-name", "fake", "-C", "strip=symbols", "-o", str(cls.fake), "-"]
         subprocess.run(rustc, input=FAKE, text=True, check=True)
@@ -103,9 +107,9 @@ class ScriptTest(unittest.TestCase):
         self.program.parent.mkdir(parents=True)
         self.program.write_text("old", "utf-8")
 
-    def serve(self, folder):
+    def serve(self, folder, handler=QuietHandler):
         """Put a folder on a web address."""
-        handler = functools.partial(QuietHandler, directory=folder)
+        handler = functools.partial(handler, directory=folder)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -462,6 +466,13 @@ class InstallPs1Test(ScriptTest):
         self.assertIn("install.sh | sh", output)
 
     def test_prints_the_line_for_path(self):
+        if WINDOWS:
+            import winreg
+
+            # The script also looks there, and %USERPROFILE% in it becomes the home of this test.
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as key:
+                if r"%USERPROFILE%\.own-your-code\bin" in winreg.QueryValueEx(key, "Path")[0]:
+                    self.skipTest("own-your-code is in the PATH of this user")
         self.assertIn("Set-ItemProperty HKCU:\\Environment Path", self.install()[1])
 
     @unittest.skipUnless(WINDOWS and "CI" in os.environ, "changes the PATH of this user")
@@ -492,6 +503,42 @@ class InstallPs1Test(ScriptTest):
         self.assertIn(r"\.own-your-code\bin\own-your-code.exe\" install --yes".replace("\\\"", '"'), output)
         self.assertNotIn("started with", output)
 
+    def test_tries_again_when_the_connection_breaks(self):
+        class BreaksOnce(QuietHandler):
+            broken = False
+
+            def do_GET(self):
+                if BreaksOnce.broken:
+                    super().do_GET()
+                BreaksOnce.broken = True  # the first time there is no answer at all
+
+        address = self.serve(self.release, BreaksOnce)
+        self.assert_installed(self.install(OWN_YOUR_CODE_DOWNLOAD=address)[1])
+        self.assertTrue(BreaksOnce.broken)
+
+    @unittest.skipUnless(WINDOWS, "other systems move a file that is in use")
+    def test_waits_for_an_antivirus(self):
+        # Somebody opens the new file as soon as it is there, and keeps it for 2 seconds.
+        new = self.program.with_name("own-your-code.new.exe")
+        installed, locked = threading.Event(), threading.Event()
+
+        def lock():
+            while not installed.is_set() and not locked.is_set():
+                try:
+                    with open(new, "rb"):
+                        locked.set()
+                        time.sleep(2)
+                except OSError:
+                    time.sleep(0.001)  # not there yet, or still being written
+
+        other = threading.Thread(target=lock)
+        other.start()
+        output = self.install()[1]
+        installed.set()
+        other.join()
+        self.assertTrue(locked.is_set())
+        self.assert_installed(output)
+
     def test_opens_the_menu_in_a_terminal(self):
         seen = run_in_terminal(self.command(self.RUN), self.env)
         self.assertIn("started with [], keyboard: true", seen)
@@ -509,15 +556,21 @@ class InstallPs1Test(ScriptTest):
 
     def test_an_error_does_not_close_the_window(self):
         self.archive.unlink()
-        window = [*self.command("-")]
-        lines = f"{self.RUN}\n'still open'\n"
-        result = subprocess.run(window, input=lines, env=self.env, capture_output=True, text=True)
-        self.assertIn("still open", result.stdout)
+        # An "exit" in the script would end PowerShell here, an error does not. The lines do not come
+        # from stdin, because some builds of PowerShell 5.1 print nothing after an error there.
+        output = self.install(f"try {{ {self.RUN} }} catch {{ \"$_\" }}; 'still open'")[1]
+        self.assertIn("Cannot download", output)
+        self.assertIn("still open", output)
 
     def test_half_a_download_does_nothing(self):
+        # From a file, because an antivirus can block a command line with a whole script in it.
+        script = self.folder / "half.ps1"
+        run = f"Get-Content -Raw -LiteralPath '{script}' | Invoke-Expression"
         half = INSTALL_PS1.splitlines(keepends=True)[:-1]
-        self.assertEqual(self.install("".join(half))[1], "")
-        self.assertEqual(self.install("".join(half[: len(half) // 2]))[0], 1)
+        script.write_text("".join(half), "utf-8")
+        self.assertEqual(self.install(run), (0, ""))
+        script.write_text("".join(half[: len(half) // 2]), "utf-8")
+        self.assertEqual(self.install(run)[0], 1)
         self.assertFalse((self.home / ".own-your-code").exists())
 
     def test_is_plain_ascii(self):

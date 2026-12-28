@@ -53,7 +53,16 @@ function Install-OwnYourCode {
             $to = Join-Path $temp $name
             try {
                 if ($from -match '^https?://') {
-                    Invoke-WebRequest -UseBasicParsing -Uri $from -OutFile $to
+                    # A connection can break. An answer like 404 stays the same, so it counts at once.
+                    for ($try = 1; $true; $try++) {
+                        try {
+                            Invoke-WebRequest -UseBasicParsing -Uri $from -OutFile $to
+                            break
+                        } catch {
+                            if ($try -ge 3 -or $_.Exception.Response) { throw }
+                            Start-Sleep -Seconds 1
+                        }
+                    }
                 } else {
                     if ($from -match '^file://') { $from = ([uri]$from).LocalPath }
                     Copy-Item -LiteralPath $from -Destination $to
@@ -87,7 +96,16 @@ function Install-OwnYourCode {
         # So the old one steps aside. If it is still running, the next update deletes it.
         if (Test-Path -LiteralPath $program) { Move-Item -LiteralPath $program -Destination $old }
         try {
-            Move-Item -LiteralPath $new -Destination $program
+            # It ran a moment ago, and an antivirus may still be reading it. That takes seconds.
+            for ($try = 1; $true; $try++) {
+                try {
+                    Move-Item -LiteralPath $new -Destination $program
+                    break
+                } catch {
+                    if ($try -ge 20) { throw }
+                    Start-Sleep -Milliseconds 500
+                }
+            }
         } catch {
             if (Test-Path -LiteralPath $old) { Move-Item -LiteralPath $old -Destination $program }
             throw

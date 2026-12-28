@@ -122,6 +122,18 @@ In a repository it installs only skills. A hook there would call a program that 
 
 ## Other ways to install
 
+Download the program by hand from the [latest release](https://github.com/JakubRzadzki/own-your-code/releases/latest), unpack it and run `./own-your-code install` in that folder (`.\own-your-code.exe install` on Windows):
+
+| System | File |
+|---|---|
+| Windows | `own-your-code-x86_64-pc-windows-msvc.zip` |
+| macOS, Apple silicon | `own-your-code-aarch64-apple-darwin.tar.gz` |
+| macOS, Intel | `own-your-code-x86_64-apple-darwin.tar.gz` |
+| Linux, x86-64 | `own-your-code-x86_64-unknown-linux-musl.tar.gz` |
+| Linux, ARM | `own-your-code-aarch64-unknown-linux-musl.tar.gz` |
+
+The programs are not signed, so Windows or macOS may warn you about a downloaded file. `SHA256SUMS` in the release has their checksums.
+
 Skills only, without the program and the reminder:
 
 ```bash
