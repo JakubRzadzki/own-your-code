@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use std::{panic, thread};
@@ -15,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::command::{Commit, path_from};
 use crate::config::{Config, Mode, short};
+use crate::docstring::{docstring_lines, is_python};
 use crate::files::{self, hash};
 use crate::risk::{Rules, validate_settings};
 use crate::say;
@@ -24,6 +26,9 @@ const MAX_FILE_BYTES: usize = 500_000;
 const MAX_DIFF_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SEEN_LINES: usize = 2000;
 const KEEP_SEEN_LINES: usize = 1000;
+/// How long to look for docstrings, and how much of the time of the hook to leave after that.
+const DOCSTRING_TIME: Duration = Duration::from_secs(2);
+const TIME_TO_FINISH: Duration = Duration::from_secs(1);
 const DEBT: &str = ".understanding/debt.md";
 /// How to call this program. Only this form works in sh, Git Bash and PowerShell, also when the
 /// home folder is "C:\Users\Jan Kowalski".
@@ -319,12 +324,18 @@ impl Git {
         self.deadline.is_some_and(|deadline| Instant::now() >= deadline)
     }
 
-    fn spawn(
+    fn spawn(&self, folder: &Path, arguments: &str, paths: &[String]) -> Option<ChildStdout> {
+        Some(self.start(folder, arguments, paths, Stdio::null())?.1)
+    }
+
+    /// The first item is None unless `stdin` is a pipe.
+    fn start(
         &self,
         folder: &Path,
         arguments: &str,
         paths: &[String],
-    ) -> Option<std::process::ChildStdout> {
+        stdin: Stdio,
+    ) -> Option<(Option<ChildStdin>, ChildStdout)> {
         if self.is_timed_out() {
             return None;
         }
@@ -335,16 +346,17 @@ impl Git {
             .args(arguments.split(' '))
             .args(paths)
             .current_dir(folder)
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
+        let stdin = child.stdin.take();
         let stdout = child.stdout.take()?;
         if let Ok(mut slot) = self.child.lock() {
             *slot = Some(child);
         }
-        Some(stdout)
+        Some((stdin, stdout))
     }
 
     fn finish(&self, kill: bool) -> bool {
@@ -491,20 +503,24 @@ fn find_risky_lines(
     // In a merge, the lines of the other branch are in the repository already.
     let merged = diff(&repo.root, "HEAD...MERGE_HEAD", &[], git).unwrap_or_default();
     let merged: HashSet<_> = merged.iter().map(|line| (&line.path, &line.text)).collect();
-    let mut risky = Vec::new();
+    let mut found = Vec::new();
     let mut known = HashSet::new();
-    // How many more times a line is added than removed. If that is 0, it has only moved, for
-    // example with its file, or it has other line ends now.
-    let mut balance: HashMap<String, i32> = HashMap::new();
     for line in changed_lines(repo, commit, git)? {
         let Some(label) = rules.risk_of(&line.path, &line.text) else { continue };
         let text = line.text.trim_end().to_string();
         // Include line.number so two identical risky lines in the same file are both counted.
         let is_new = known.insert((line.path.clone(), line.number, text.clone(), line.is_added));
         if is_new && !merged.contains(&(&line.path, &line.text)) {
-            *balance.entry(text).or_default() += if line.is_added { 1 } else { -1 };
-            risky.push((line, label.into_owned()));
+            found.push((line, label.into_owned()));
         }
+    }
+    let mut risky = without_docstrings(found, repo, rules, git);
+    // How many more times a line is added than removed. If that is 0, it has only moved, for
+    // example with its file, or it has other line ends now.
+    let mut balance: HashMap<String, i32> = HashMap::new();
+    for (line, _) in &risky {
+        let text = line.text.trim_end().to_string();
+        *balance.entry(text).or_default() += if line.is_added { 1 } else { -1 };
     }
     risky.retain(|(line, _)| {
         let net = balance[line.text.trim_end()];
@@ -513,12 +529,148 @@ fn find_risky_lines(
     Some(risky)
 }
 
+/// Leaves out the lines inside of Python docstrings. The diff shows only the changed lines, so this
+/// needs the whole files. A line stays if its file cannot be read in time.
+fn without_docstrings(
+    mut risky: Vec<(Line, String)>,
+    repo: &Repository,
+    rules: &Rules,
+    git: &Git,
+) -> Vec<(Line, String)> {
+    let can_skip = |line: &Line| is_python(&line.source.path) && !rules.is_high(&line.path);
+    let sources: HashSet<Rc<Source>> = risky
+        .iter()
+        .filter(|(line, _)| can_skip(line))
+        .map(|(line, _)| line.source.clone())
+        .collect();
+    if sources.is_empty() {
+        return risky;
+    }
+    let contents = read_sources(&sources, repo, git);
+    let docstrings: HashMap<_, _> =
+        contents.iter().map(|(source, content)| (source, docstring_lines(content))).collect();
+    risky.retain(|(line, _)| {
+        let lines = docstrings.get(&line.source).filter(|_| can_skip(line));
+        // The text can differ if the file has changed since, or if git converts it.
+        lines.and_then(|lines| lines.get(&line.number)) != Some(&line.text.trim_end())
+    });
+    risky
+}
+
+/// The content of these files. Those that are missing, big or too late are left out.
+fn read_sources(
+    sources: &HashSet<Rc<Source>>,
+    repo: &Repository,
+    git: &Git,
+) -> HashMap<Rc<Source>, Vec<u8>> {
+    // After the deadline of the hook, the commit would go through without any warning.
+    let limit = git.deadline.map(|deadline| {
+        let latest = deadline.checked_sub(TIME_TO_FINISH).unwrap_or(deadline);
+        latest.min(Instant::now() + DOCSTRING_TIME)
+    });
+    let is_late = || limit.is_some_and(|limit| Instant::now() >= limit);
+    let mut contents = HashMap::new();
+    let (on_disk, in_git): (Vec<_>, Vec<_>) =
+        sources.iter().partition(|source| source.version == Version::Disk);
+
+    for source in on_disk {
+        if is_late() {
+            return contents;
+        }
+        if let Some(content) = read_code(&repo.root.join(&source.path)) {
+            contents.insert(source.clone(), content);
+        }
+    }
+    if in_git.is_empty() || is_late() {
+        return contents;
+    }
+
+    // One git for all files, because starting it is slow on Windows.
+    let Some((Some(mut stdin), stdout)) =
+        git.start(&repo.root, "cat-file --batch", &[], Stdio::piped())
+    else {
+        return contents;
+    };
+    let mut reader = BufReader::new(stdout);
+    for source in in_git {
+        if is_late() {
+            break;
+        }
+        let version = if source.version == Version::Head { "HEAD" } else { ":0" };
+        // After an error, nobody knows where the next answer starts.
+        match ask_for_file(&mut stdin, &mut reader, &format!("{version}:{}", source.path)) {
+            Ok(Some(content)) => _ = contents.insert(source.clone(), content),
+            Ok(None) => {}
+            Err(_) => break,
+        }
+    }
+    drop((stdin, reader));
+    git.finish(true);
+    contents
+}
+
+/// Asks `git cat-file --batch` for one file. None if git does not have it, or if it is big.
+fn ask_for_file(
+    stdin: &mut ChildStdin,
+    reader: &mut BufReader<ChildStdout>,
+    name: &str,
+) -> io::Result<Option<Vec<u8>>> {
+    stdin.write_all(format!("{name}\n").as_bytes())?;
+    // "<hash> blob <size>", the content and an empty line. Or "<name> missing".
+    let mut header = Vec::new();
+    reader.read_until(b'\n', &mut header)?;
+    let header = String::from_utf8_lossy(&header);
+    let header = header.trim_end();
+    if header.ends_with(" missing") {
+        return Ok(None);
+    }
+    let size = header.split_once(" blob ").and_then(|(_, size)| size.parse::<u64>().ok());
+    let size = size.ok_or(ErrorKind::InvalidData)?;
+    let mut answer = reader.take(size + 1);
+    if size >= MAX_FILE_BYTES as u64 {
+        io::copy(&mut answer, &mut io::sink())?;
+        return Ok(None);
+    }
+    let mut content = Vec::new();
+    answer.read_to_end(&mut content)?;
+    if content.pop() != Some(b'\n') || content.len() as u64 != size {
+        return Err(ErrorKind::UnexpectedEof.into());
+    }
+    Ok(Some(content))
+}
+
+/// The content of a file on the disk. None for big files and files with zero bytes, because they
+/// are data, not code, and for links, because they are only a path.
+fn read_code(file: &Path) -> Option<Vec<u8>> {
+    let about = fs::symlink_metadata(file).ok()?;
+    if !about.is_file() || about.len() >= MAX_FILE_BYTES as u64 {
+        return None;
+    }
+    fs::read(file).ok().filter(|content| !content.contains(&0))
+}
+
+/// Where the whole file of a line is.
+#[derive(PartialEq, Eq, Hash)]
+struct Source {
+    version: Version,
+    /// For a removed line of a renamed file, this is the old name.
+    path: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Version {
+    Head,
+    Index,
+    Disk,
+}
+
 /// One line that the commit adds or removes.
 struct Line {
     path: String,
     number: usize,
     text: String,
     is_added: bool,
+    source: Rc<Source>,
 }
 
 /// Every line that the commit changes.
@@ -558,20 +710,12 @@ fn new_files(repo: &Repository, commit: &Commit, git: &Git) -> Option<Vec<Line>>
     let question = "ls-files --others --exclude-standard --full-name -z --";
     let names = git.run(&commit.folder, question, &commit.added)?;
     for name in names.split('\0') {
-        let file = repo.root.join(name);
-        // Big files and files with zero bytes are data, not code. A link is only a path.
-        if !fs::symlink_metadata(&file)
-            .is_ok_and(|file| file.is_file() && file.len() < MAX_FILE_BYTES as u64)
-        {
-            continue;
-        }
-        let content = fs::read(&file).unwrap_or_default();
-        if content.contains(&0) {
-            continue;
-        }
+        let Some(content) = read_code(&repo.root.join(name)) else { continue };
+        let source = Rc::new(Source { version: Version::Disk, path: name.to_string() });
         for (index, text) in String::from_utf8_lossy(&content).lines().enumerate() {
             let (path, text) = (name.to_string(), text.to_string());
-            lines.push(Line { path, number: index + 1, text, is_added: true });
+            let source = source.clone();
+            lines.push(Line { path, number: index + 1, text, is_added: true, source });
         }
     }
     Some(lines)
@@ -588,6 +732,11 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
     let mut reader = BufReader::new(stdout);
     let mut lines = Vec::new();
     let mut path = String::new();
+    // "-p" compares the disk with the index, "--cached" the index with HEAD.
+    let old_version = if since == "-p" { Version::Index } else { Version::Head };
+    let new_version = if since == "--cached" { Version::Index } else { Version::Disk };
+    let mut old_source = Rc::new(Source { version: old_version, path: String::new() });
+    let mut new_source = Rc::new(Source { version: new_version, path: String::new() });
     let mut old_number = 0;
     let mut new_number = 0;
     // Outside of a hunk, "--- a/x.sql" is a file name. Inside, it is the removed line "-- a/x.sql".
@@ -654,7 +803,9 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
         } else if in_hunk && line.starts_with(['+', '-']) {
             let is_added = line.starts_with('+');
             let number = if is_added { new_number } else { old_number };
-            lines.push(Line { path: path.clone(), number, text: line[1..].to_string(), is_added });
+            let source = if is_added { &new_source } else { &old_source }.clone();
+            let text = line[1..].to_string();
+            lines.push(Line { path: path.clone(), number, text, is_added, source });
             if is_added {
                 new_number += 1;
             } else {
@@ -666,6 +817,12 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
             let name = line[4..].trim_end_matches('\t').trim_matches('"');
             if let Some(name) = name.strip_prefix("a/").or(name.strip_prefix("b/")) {
                 path = name.to_string();
+                let (source, version) = if line.starts_with('-') {
+                    (&mut old_source, old_version)
+                } else {
+                    (&mut new_source, new_version)
+                };
+                *source = Rc::new(Source { version, path: path.clone() });
             }
         }
     }
@@ -746,7 +903,15 @@ pub fn check_cli(paths: &[PathBuf], staged: bool, dir: Option<&Path>) -> Result<
                 .unwrap_or(path)
                 .to_string_lossy()
                 .replace('\\', "/");
+            let docstrings = if is_python(&display) && !rules.is_high(&display) {
+                docstring_lines(&content)
+            } else {
+                HashMap::new()
+            };
             for (index, text) in String::from_utf8_lossy(&content).lines().enumerate() {
+                if docstrings.contains_key(&(index + 1)) {
+                    continue;
+                }
                 if let Some(label) = rules.risk_of(&display, text) {
                     findings.push((format!("{display}:{}", index + 1), label.into_owned()));
                 }

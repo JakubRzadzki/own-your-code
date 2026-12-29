@@ -94,6 +94,90 @@ class RemindTest(unittest.TestCase):
         self.write(".own-your-code.json", '{"notes": "Amounts are in cents."}\n')
         self.assertEqual(self.hook().returncode, 0)
 
+    def test_ignores_a_python_docstring(self):
+        self.write(
+            "orders.py",
+            '"""Place orders against user balances stored in SQLite.\n\n'
+            'All money amounts are integer cents: 1999 means 19.99.\n"""\n',
+        )
+        result = self.hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_ignores_a_docstring_in_single_quotes(self):
+        doc = "'''Total amount.\n\n{0}The amount is in cents.\n{0}'''\n"
+        self.write(
+            "orders.py",
+            doc.format("") + "class Order:\n    " + doc.format("    ")
+            + "\n    def pay(self):\n        " + doc.format(" " * 8),
+        )
+        result = self.hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_ignores_a_docstring_edited_in_the_middle(self):
+        text = 'def pay():\n    """Pay.\n\n    One.\n    The amount is in {}.\n    Two.\n    """\n'
+        self.write("orders.py", text.format("euros"))
+        self.git("add", ".")
+        self.git("commit", "-qm", "orders")
+        # The diff has the old and the new line, but none of the quotes around them.
+        self.write("orders.py", text.format("cents"))
+        result = self.hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_reports_sql_in_triple_quotes(self):
+        update = '"""\nUPDATE users SET balance = 0\n"""'
+        files = {
+            "call.py": (f"cursor.execute({update})\n", 2),
+            "variable.py": (f"SQL = {update}\n", 2),
+            "function.py": (f'def pay():\n    """Pay."""\n    cursor.execute({update})\n', 4),
+        }
+        for path, (text, line) in files.items():
+            self.write(path, text)
+            self.assertIn(f"{path}:{line} writes or deletes data", self.hook().stderr)
+
+    def test_reports_everything_when_a_quote_is_not_closed(self):
+        self.write("orders.py", '"""Place orders.\n\nAll amounts are in cents.\n')
+        self.assertIn("orders.py:3 calculates money", self.hook().stderr)
+
+    def test_looks_for_docstrings_in_the_staged_version(self):
+        # The staged line is code. Only the file on disk, which is not committed, has quotes.
+        self.write("orders.py", "\n\namount = 1\n")
+        self.git("add", ".")
+        self.write("orders.py", '"""Orders.\n\namount = 1\n"""\n')
+        self.assertIn("orders.py:3 calculates money", self.hook("git commit -m x").stderr)
+
+    def test_reports_sql_on_the_line_of_the_quotes(self):
+        self.write("job.py", 'db.execute(\n    """UPDATE users SET balance = 0"""\n)\n')
+        self.assertIn("job.py:2 writes or deletes data", self.hook().stderr)
+
+    def test_reports_docstrings_of_files_marked_as_high_risk(self):
+        self.write("game/score.py", '"""Score."""\n')
+        self.write(".own-your-code.json", '{"high": ["game/*"]}')
+        self.assertIn("game/score.py:1 marked as high risk", self.hook().stderr)
+
+    def test_ignores_docstrings_in_many_staged_and_renamed_files(self):
+        text = '"""Orders.\n\nThe amount is in {}.\n"""\n' + "x = 1\n" * 20
+        for number in range(150):
+            self.write(f"old {number}.py", text.format("euros"))
+        self.git("add", ".")
+        self.git("commit", "-qm", "orders")
+        for number in range(150):
+            self.git("mv", f"old {number}.py", f"żółw {number}.py") if number < 3 else None
+            name = "żółw" if number < 3 else "old"
+            self.write(f"{name} {number}.py", text.format("cents"))
+        self.git("add", ".")
+        result = self.hook("git commit -m x")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.write("old 9.py", text.format("cents") + "amount = 1\n")
+        self.git("add", ".")
+        self.assertIn("old 9.py:25 calculates money", self.hook("git commit -m x").stderr)
+
+    def test_check_command_ignores_docstrings(self):
+        self.write("orders.py", '"""Orders.\n\nThe amount.\n"""\namount = 1\n')
+        for arguments in (["orders.py"], []):
+            result = self.run_program([PROGRAM, "check", *arguments])
+            self.assertIn("orders.py:5", result.stdout)
+            self.assertNotIn("orders.py:3", result.stdout)
+
     def test_ignores_other_commands(self):
         self.write("job.py", 'db.execute("DELETE FROM a")\n')
         for command in ("ls", "git status", "git log --grep commit", "npm run commit-lint"):

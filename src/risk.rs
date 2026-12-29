@@ -12,7 +12,8 @@ const IGNORED: &str = "*.md *.txt *.rst *.lock *-lock.* *.svg *.csv *.snap *.min
     test/* tests/* */test/* */tests/* test_* */test_* *.test.* *.spec.* .own-your-code.json";
 
 // `#` starts a comment in Python/shell/YAML, unless it is a Rust attribute (`#[tool]`, `#![...]`).
-const COMMENT: &str = r#"^\s*(#[^\[!]|#\s*$|//|/\*|\*\s|--\s|<!--|""")"#;
+// Triple quotes are not here: one line cannot tell a docstring from SQL (see docstring.rs).
+const COMMENT: &str = r#"^\s*(#[^\[!]|#\s*$|//|/\*|\*\s|--\s|<!--)"#;
 
 /// What makes a changed line high risk. The first match wins.
 /// `(?x)` is like re.VERBOSE in Python: spaces and line breaks are only there for the reader.
@@ -139,6 +140,11 @@ impl Rules {
         }
     }
 
+    /// The project wants to hear about every line of this file, even comments.
+    pub fn is_high(&self, path: &str) -> bool {
+        self.high.iter().any(|pattern| pattern.is_match(path))
+    }
+
     /// Why this changed line is high risk. None if it is not.
     pub fn risk_of(&self, path: &str, text: &str) -> Option<Cow<'static, str>> {
         let path_is = |patterns: &[Regex]| patterns.iter().any(|pattern| pattern.is_match(path));
@@ -146,7 +152,7 @@ impl Rules {
         if text.trim().is_empty() {
             return None;
         }
-        if path_is(&self.high) {
+        if self.is_high(path) {
             return Some(Cow::Borrowed("marked as high risk in this project"));
         }
         if path_is(&self.ignored) || self.comment.is_match(text) {

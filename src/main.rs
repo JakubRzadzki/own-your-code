@@ -4,6 +4,7 @@
 mod agents;
 mod command;
 mod config;
+mod docstring;
 mod files;
 mod install;
 mod json_file;
