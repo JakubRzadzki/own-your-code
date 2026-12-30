@@ -149,16 +149,14 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: release/own-your-code-*
-      - name: Publish, or add the files if the release was made on the website or by an earlier run
+      - name: Take the newest part of the changelog, and say how to install it
         run: |
-          if gh release view "$GITHUB_REF_NAME"; then
-            gh release upload "$GITHUB_REF_NAME" release/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "$GITHUB_REF_NAME" --notes "$NOTES"
-          fi
+          awk '/^## / { part++; next } part == 1' CHANGELOG.md > notes.md
+          echo "$INSTALL" >> notes.md
         env:
-          GH_TOKEN: ${{ github.token }}
-          NOTES: |
+          INSTALL: |
+            ## Install or update
+
             macOS and Linux:
 
             ```bash
@@ -172,6 +170,19 @@ jobs:
             ```
 
             Both scripts download the program for your system from below and compare it with `SHA256SUMS`.
+      - name: Publish, or add the files if the release was made on the website or by an earlier run
+        run: |
+          if gh release view "$GITHUB_REF_NAME"; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+            # Whoever wrote a text on the website wants to keep it.
+            if [ -z "$(gh release view "$GITHUB_REF_NAME" --json body --jq .body)" ]; then
+              gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
       - if: github.event.repository.private
         run: echo "::warning::This repository is private, so the commands in the README work for nobody yet."
 

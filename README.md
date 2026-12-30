@@ -47,7 +47,7 @@ It finds your agents, asks what you want, shows what it will change, and only th
 
 ![The menu of own-your-code: Hoo the owl asks which agents to use and how strict to be](docs/menu.png)
 
-The first question only comes up inside a Git repository.
+The first question only comes up inside a Git repository. [CHANGELOG.md](CHANGELOG.md) says what each version brought.
 
 At the end it prints a line that adds the program to your `PATH`. Run that line yourself, once, and open a new terminal. Then you can type:
 

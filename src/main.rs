@@ -302,6 +302,13 @@ mod tests {
         assert_eq!(plugin["version"], env!("CARGO_PKG_VERSION"));
     }
 
+    /// release.yml publishes the newest part of the changelog.
+    #[test]
+    fn the_changelog_begins_with_this_version() {
+        let mut parts = include_str!("../CHANGELOG.md").lines().filter(|l| l.starts_with("## "));
+        assert_eq!(parts.next(), Some(concat!("## ", env!("CARGO_PKG_VERSION"))));
+    }
+
     #[test]
     fn the_commands_are_well_formed() {
         super::Cli::command().debug_assert();
