@@ -2,6 +2,8 @@
 
 AI writes most of your code. This makes sure you still understand the risky parts before they ship, without walking you through every line.
 
+![An agent asks three questions about a route that sells tickets: what happens when two people buy the last one in the same second, when the process dies after the ticket is saved, and when the mail cannot be sent](docs/explain-back.png)
+
 It works in Claude Code, GitHub Copilot, Kiro, Codex, Cursor (now Grok Build), Gemini CLI, OpenCode and any other agent that reads `SKILL.md`.
 
 ## See it on your own code
@@ -57,7 +59,7 @@ At the end it prints a line that adds the program to your `PATH`. Run that line 
 
 Without that line, the program is `~/.own-your-code/bin/own-your-code`.
 
-![own-your-code status: strict mode, installed for Claude Code and Kiro](docs/status.png)
+![own-your-code status: version and date, strict mode, installed for Claude Code and Kiro, and the command for an update](docs/status.png)
 
 In Codex, open `/hooks` once and trust own-your-code. Codex runs no new hook before that.
 
@@ -162,7 +164,7 @@ own-your-code skip "hotfix, I will go through it on Monday"   strict: commit wit
 
 `check` shows which lines the reminder would call risky, and why. Below them, it asks one question about each kind of risk:
 
-![own-your-code check lists five risky lines of a job that loads costs](docs/check.png)
+![own-your-code check lists five risky lines of a job that loads costs, and asks three questions](docs/check.png)
 
 With `--base main`, it looks at everything that your branch has and `main` does not, like a pull request.
 
