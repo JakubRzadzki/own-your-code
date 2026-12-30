@@ -27,27 +27,28 @@ const TEST_CLASSES: &str = r"(Test|Tests|IT)\.(java|kt|cs|php)$";
 // Triple quotes are not here: one line cannot tell a docstring from SQL (see docstring.rs).
 const COMMENT: &str = r#"^\s*(#[^\[!]|#\s*$|//|/\*|\*\s|--\s|<!--)"#;
 
-/// What to ask about each label where no agent is around to ask about the code itself.
+/// What to ask about each label where no agent is around to ask about the code itself. The riskiest
+/// comes first: what decides about all the others, what cannot be undone, and what lets others in.
 const QUESTIONS: [(&str, &str); 13] = [
+    ("changes what own-your-code checks", "Which code will no longer pause?"),
     (WRITES_DATA, "What is in there if this runs twice, or stops halfway?"),
-    (
-        "joins, deduplicates or aggregates",
-        "Which rows disappear or double when a key is missing or duplicated?",
-    ),
-    ("handles access or secrets", "Who can do something now that they could not do before?"),
-    ("calculates money", "Who rounds, when, and in which currency?"),
-    ("retries, locks or transactions", "What happens if two of these run at the same moment?"),
-    ("gives an agent a tool", "What is the worst call a model could make with this?"),
     (
         "changes the database schema",
         "What happens to existing rows, and to the version that is still running?",
     ),
     ("changes infrastructure", "What does applying this delete, restart or open to the internet?"),
-    ("deploys or publishes", "How do you take it back?"),
-    (WEAKENS_TEST, "Which behaviour is no longer checked?"),
-    (ADDS_PACKAGE, "Who publishes it, and have you opened its page?"),
+    ("handles access or secrets", "Who can do something now that they could not do before?"),
     (TRUSTS_INPUT, "What is the worst text someone could send here?"),
-    ("changes what own-your-code checks", "Which code will no longer pause?"),
+    ("calculates money", "Who rounds, when, and in which currency?"),
+    ("retries, locks or transactions", "What happens if two of these run at the same moment?"),
+    (
+        "joins, deduplicates or aggregates",
+        "Which rows disappear or double when a key is missing or duplicated?",
+    ),
+    ("gives an agent a tool", "What is the worst call a model could make with this?"),
+    ("deploys or publishes", "How do you take it back?"),
+    (ADDS_PACKAGE, "Who publishes it, and have you opened its page?"),
+    (WEAKENS_TEST, "Which behaviour is no longer checked?"),
 ];
 
 /// For everything that the project added itself.
@@ -56,6 +57,11 @@ const OTHER_QUESTION: &str = "What breaks first if this is wrong?";
 pub fn question_about(label: &str) -> &'static str {
     let question = QUESTIONS.iter().find(|(known, _)| *known == label);
     question.map_or(OTHER_QUESTION, |(_, question)| question)
+}
+
+/// How risky a label is, compared to the others: 0 is the riskiest. That is what the project added.
+pub fn rank(label: &str) -> usize {
+    QUESTIONS.iter().position(|(known, _)| *known == label).map_or(0, |index| index + 1)
 }
 
 const WRITES_DATA: &str = "writes or deletes data";

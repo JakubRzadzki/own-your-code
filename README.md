@@ -83,6 +83,7 @@ own-your-code install --agent kiro,claude --mode strict --yes
 own-your-code install --project .                             only the skills, in this repository
 own-your-code status                                          what is installed, where, in which mode
 own-your-code check [--staged | --base main | files...]       preview high-risk changes and validate .own-your-code.json
+own-your-code check --base main --github                      the same as warnings in a pull request
 own-your-code debt                                            list open items in .understanding/debt.md
 own-your-code uninstall [--agent kiro]
 own-your-code explained                                       strict: the paused code was explained
@@ -95,7 +96,7 @@ own-your-code skip "hotfix, I will go through it on Monday"   strict: commit wit
 
 ![own-your-code check lists five risky lines of a job that loads costs](docs/check.png)
 
-With `--base main`, it looks at everything that your branch has and `main` does not, like a pull request.
+With `--base main`, it looks at everything that your branch has and `main` does not, like a pull request. In GitHub Actions, `--github` puts the ten riskiest places into the diff of the pull request and all of them into the summary of the run. It never fails the pull request.
 
 ## What it changes on your computer
 

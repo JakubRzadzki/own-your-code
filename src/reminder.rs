@@ -18,6 +18,7 @@ use crate::command::{Commit, path_from};
 use crate::config::{Config, Mode, short};
 use crate::docstring::{docstring_lines, is_python};
 use crate::files::{self, hash};
+use crate::github;
 use crate::packages::{is_list, new_packages, packages};
 use crate::risk::{
     ADDS_PACKAGE, Rules, SETTINGS, TestLine, WEAKENS_TEST, question_about, validate_settings,
@@ -278,7 +279,7 @@ fn before_git_commit(git: &Git) -> Option<Pause> {
     };
     let places = list(&risks.places);
     let reason = format!("own-your-code: this commit contains high-risk code:\n{places}");
-    let questions = questions(&risks.places);
+    let questions = questions(risks.places.iter().map(|(_, label)| label.as_str()));
     let message = format!(
         "{reason}\nAsk yourself:\n{questions}\n\
          If you have no answer, run the explain-back skill in your agent.\n{task}"
@@ -483,10 +484,11 @@ fn list(places: &[(String, String)]) -> String {
 }
 
 /// One question for each label, no matter how many places have it.
-fn questions(places: &[(String, String)]) -> String {
+pub fn questions<'a>(labels: impl Iterator<Item = &'a str>) -> String {
     let mut asked = HashSet::new();
-    let labels = places.iter().map(|(_, label)| label).filter(|label| asked.insert(*label));
-    let lines = labels.map(|label| format!("- {label}: {}", question_about(label)));
+    let lines = labels
+        .filter(|label| asked.insert(*label))
+        .map(|label| format!("- {label}: {}", question_about(label)));
     lines.collect::<Vec<_>>().join("\n")
 }
 
@@ -781,6 +783,7 @@ fn compare_packages(
                 added.push(Line {
                     path: list.path.clone(),
                     number: package.line,
+                    new_number: package.line,
                     // Without the version, because that can still change after it was explained.
                     text: package.name.clone(),
                     is_added: true,
@@ -931,6 +934,8 @@ struct Source {
 struct Line {
     path: String,
     number: usize,
+    /// In the new version of the file. For a removed line, that is the line before it.
+    new_number: usize,
     /// If the line is risky only together with the next one, both of them.
     text: String,
     is_added: bool,
@@ -1002,8 +1007,8 @@ fn new_files(repo: &Repository, commit: &Commit, git: &Git) -> Option<Vec<Line>>
         let file = Rc::new(Versions { old: None, new: Some(Rc::new(source)) });
         for (index, text) in String::from_utf8_lossy(&content).lines().enumerate() {
             let (path, text) = (name.to_string(), text.to_string());
-            let file = file.clone();
-            lines.push(Line { path, number: index + 1, text, is_added: true, file });
+            let (number, file) = (index + 1, file.clone());
+            lines.push(Line { path, number, new_number: number, text, is_added: true, file });
         }
     }
     Some(lines)
@@ -1095,8 +1100,10 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
         } else if in_hunk && line.starts_with(['+', '-']) {
             let is_added = line.starts_with('+');
             let number = if is_added { new_number } else { old_number };
-            let text = line[1..].to_string();
-            lines.push(Line { path: path.clone(), number, text, is_added, file: file.clone() });
+            let (path, text, file) = (path.clone(), line[1..].to_string(), file.clone());
+            // Git calls it 0 when the first lines are gone.
+            let place = new_number.max(1);
+            lines.push(Line { path, number, new_number: place, text, is_added, file });
             if is_added {
                 new_number += 1;
             } else {
@@ -1133,7 +1140,8 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
 pub fn explained(dir: Option<&Path>) -> Result<(), String> {
     let Some((repo, paused)) = paused_here(dir)? else { return Ok(()) };
     mark_as_seen(&repo, &paused)?;
-    say(&format!("Marked as explained: {}. It can go through now.", count(&paused)));
+    let places = count(paused.places.len());
+    say(&format!("Marked as explained: {places}. It can go through now."));
     Ok(())
 }
 
@@ -1159,7 +1167,7 @@ pub fn skip(reason: &str, dir: Option<&Path>) -> Result<(), String> {
     mark_as_seen(&repo, &paused)?;
     // A list that cannot be written must not keep the commit paused.
     let written = match written {
-        Ok(()) => format!("Wrote to {DEBT}: {}", count(&paused)),
+        Ok(()) => format!("Wrote to {DEBT}: {}", count(paused.places.len())),
         Err(problem) => format!("The reason is not written down. {problem}"),
     };
     say(&format!("{written}. It can go through now."));
@@ -1171,17 +1179,58 @@ pub fn check_cli(
     paths: &[PathBuf],
     staged: bool,
     base: Option<&str>,
+    github: bool,
     dir: Option<&Path>,
 ) -> Result<(), String> {
+    let mut mistakes = Vec::new();
+    let found = find(paths, staged, base, dir, &mut mistakes);
+    if github {
+        github::show(found, &mistakes);
+        return Ok(());
+    }
+    for mistake in &mistakes {
+        eprintln!("Warning: {mistake}");
+    }
+    let findings = found?;
+    if findings.is_empty() {
+        say("No high-risk changes found.");
+    } else {
+        for finding in &findings {
+            say(&format!("{}  {}", finding.place, finding.label));
+        }
+        let labels = findings.iter().map(|finding| finding.label.as_str());
+        say(&format!("\nAsk yourself:\n{}", questions(labels)));
+    }
+    if !mistakes.is_empty() {
+        return Err("Fix the warnings in .own-your-code.json above.".into());
+    }
+    Ok(())
+}
+
+/// A risky line that `own-your-code check` has found.
+pub struct Finding {
+    /// Like "+ jobs/load.py:12".
+    pub place: String,
+    pub path: String,
+    /// In the new version of the file, because GitHub shows only that one.
+    pub line: usize,
+    pub label: String,
+}
+
+/// Finds the risky lines, and puts what is wrong in the settings on the disk into `mistakes`.
+fn find(
+    paths: &[PathBuf],
+    staged: bool,
+    base: Option<&str>,
+    dir: Option<&Path>,
+    mistakes: &mut Vec<String>,
+) -> Result<Vec<Finding>, String> {
     let git = Git::plain();
     let start = dir.unwrap_or_else(|| Path::new("."));
     let repo = Repository::at(start, &git);
     let settings_root = repo.as_ref().map_or(start, |repo| repo.root.as_path());
     let settings_text = read(&settings_root.join(".own-your-code.json"))?;
-    let warnings = validate_settings(&settings_text);
-    for warning in &warnings {
-        eprintln!("Warning: {warning}");
-    }
+    mistakes.extend(validate_settings(&settings_text));
     let settings: Value = if settings_text.is_empty() {
         Value::Null
     } else {
@@ -1213,6 +1262,10 @@ pub fn check_cli(
                 if rules.ignores(&display) { Vec::new() } else { packages(&display, &content) };
             // The whole file counts as new here, and so does every package in it.
             let added = new_packages(&[], &packages);
+            let mut add = |line, label: String| {
+                let (place, path) = (format!("{display}:{line}"), display.clone());
+                findings.push(Finding { place, path, line, label });
+            };
             let mut lines = content.lines().enumerate().peekable();
             while let Some((index, text)) = lines.next() {
                 let number = index + 1;
@@ -1221,7 +1274,7 @@ pub fn check_cli(
                 }
                 let is_new = added.iter().any(|package| package.line == number);
                 if is_new && !rules.is_off(ADDS_PACKAGE) {
-                    findings.push((format!("{display}:{number}"), ADDS_PACKAGE.to_string()));
+                    add(number, ADDS_PACKAGE.to_string());
                 }
                 let is_package = packages.iter().any(|package| package.line == number);
                 if is_package && !rules.is_wanted(&display, text) {
@@ -1232,7 +1285,7 @@ pub fn check_cli(
                     rules.risk_of_two(&display, &format!("{text}\n{next}"))
                 });
                 if let Some(label) = label {
-                    findings.push((format!("{display}:{number}"), label.into_owned()));
+                    add(number, label.into_owned());
                 }
             }
         }
@@ -1257,26 +1310,15 @@ pub fn check_cli(
         };
         for (line, label) in risky {
             // As in a pause, one place is enough for all tests that get weaker.
-            if label == WEAKENS_TEST && findings.iter().any(|(_, old)| *old == label) {
+            if label == WEAKENS_TEST && findings.iter().any(|old| old.label == label) {
                 continue;
             }
-            let prefix = if line.is_added { "+" } else { "-" };
-            findings.push((format!("{prefix} {}:{}", line.path, line.number), label));
+            let sign = if line.is_added { "+" } else { "-" };
+            let place = format!("{sign} {}:{}", line.path, line.number);
+            findings.push(Finding { place, path: line.path, line: line.new_number, label });
         }
     }
-
-    if findings.is_empty() {
-        say("No high-risk changes found.");
-    } else {
-        for (place, label) in &findings {
-            say(&format!("{place}  {label}"));
-        }
-        say(&format!("\nAsk yourself:\n{}", questions(&findings)));
-    }
-    if !warnings.is_empty() {
-        return Err("Fix the warnings in .own-your-code.json above.".into());
-    }
-    Ok(())
+    Ok(findings)
 }
 
 /// Lists open items in `.understanding/debt.md`, high risk first then oldest first, with a 30-day
@@ -1433,8 +1475,8 @@ fn add_debt(repo: &Repository, items: &str) -> Result<(), String> {
     append(&file, &format!("{heading}{items}"))
 }
 
-fn count(paused: &Risks) -> String {
-    match paused.places.len() {
+pub fn count(places: usize) -> String {
+    match places {
         1 => "1 place".to_string(),
         number => format!("{number} places"),
     }

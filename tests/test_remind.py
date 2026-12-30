@@ -1524,6 +1524,90 @@ class RemindTest(unittest.TestCase):
                 self.assertIn("HEAD^1", result.stderr)
                 self.assertIn("fetch-depth: 2", result.stderr)
 
+    # In a pull request on GitHub
+
+    def on_github(self, *arguments):
+        """What the step prints, and what it adds to the summary of the run. It must never fail."""
+        summary = self.home / "summary.md"
+        summary.write_text("before\n", "utf-8")
+        self.env["GITHUB_STEP_SUMMARY"] = str(summary)
+        result = self.run_program([PROGRAM, "check", "--github", *arguments])
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        before, _, added = summary.read_text("utf-8").partition("before\n")
+        self.assertEqual(before, "")
+        return result.stdout, added
+
+    def test_github_shows_the_places_in_the_diff(self):
+        self.commit({"auth.py": "a()\nb()\ncheck_permission(user)\nrun()\n", "top.py": "price = 1\n"})
+        self.git("branch", "trunk")
+        self.commit({
+            "auth.py": "x()\ny()\na()\nb()\nrun()\n",
+            "jobs/a, 50%.py": f'x = 1\n{RISKY}y = 2\ndb.execute("DELETE FROM b")\n',
+            "join.sql": "SELECT * FROM a JOIN b USING (id)\n",
+            "top.py": "",
+        })
+        output, summary = self.on_github("--base", "trunk")
+        data = "title=own-your-code: writes or deletes data::What is in there if this runs twice, or stops halfway?"
+        self.assertEqual(output.splitlines(), [
+            f"::warning file=jobs/a%2C 50%25.py,line=2,{data}",
+            # This line is gone, so there is only the place where it was.
+            "::warning file=auth.py,line=4,title=own-your-code: handles access or secrets"
+            "::Who can do something now that they could not do before?",
+            "::warning file=top.py,line=1,title=own-your-code: calculates money"
+            "::Who rounds, when, and in which currency?",
+            "::warning file=join.sql,line=1,title=own-your-code: joins%2C deduplicates or aggregates"
+            "::Which rows disappear or double when a key is missing or duplicated?",
+            # The second line of a kind in the same file says less than any other.
+            f"::warning file=jobs/a%2C 50%25.py,line=4,{data}",
+        ])
+        places, questions = self.run_program([PROGRAM, "check", "--base", "trunk"]).stdout.split("\n\n")
+        self.assertEqual(places.count("\n"), 4)
+        self.assertIn(f"```diff\n{places}\n```\n", summary)
+        self.assertIn(questions, summary)
+
+    def test_github_shows_the_ten_riskiest_places(self):
+        self.set_project('{"patterns": [{"label": "50%: a, b", "match": "Ledger\\\\("}]}')
+        self.git("branch", "trunk")
+        self.commit({
+            "a.py": "".join(f'db.execute("DELETE FROM a{n}")\n' for n in range(5)),
+            **{f"money{n}.py": f"price_{n} = {n}\n" for n in range(6)},
+            **{f"user{n}.py": f"check_permission({n})\n" for n in range(5)},
+            "z.py": "Ledger()\n",
+            ".own-your-code.json": "{}",
+        })
+        output, summary = self.on_github("--base", "trunk")
+        found = re.findall(r"^::warning file=(.*),line=1,title=own-your-code: (.*?)::", output, re.MULTILINE)
+        self.assertEqual([file for file, _ in found], [
+            "z.py", ".own-your-code.json", "a.py",
+            "user0.py", "user1.py", "user2.py", "user3.py", "user4.py", "money0.py", "money1.py",
+        ])
+        self.assertEqual(found[0][1], "50%25%3A a%2C b")
+        self.assertIn("::notice title=own-your-code::", output)
+        self.assertIn("19 places", output)
+        self.assertEqual(len(re.findall(r"^[+-] \S+:\d+  ", summary, re.MULTILINE)), 19)
+
+    def test_github_never_fails_the_pull_request(self):
+        self.assertEqual(self.on_github("--base", "HEAD"), ("No high-risk changes found.\n", ""))
+        output, _ = self.on_github("--base", "no such branch")
+        self.assertIn('::error title=own-your-code::Cannot compare with "no such branch"', output)
+        self.write("job.py", RISKY)
+        self.write(".own-your-code.json", '{"off": ["50%"]}')
+        output, _ = self.on_github("job.py")
+        self.assertRegex(output, r'(?m)^::warning file=.own-your-code.json,title=own-your-code::.* label "50%25"')
+        self.assertIn("::warning file=job.py,line=1,", output)
+        # More than ten warnings are lost, so these count too.
+        self.write(".own-your-code.json", json.dumps({"off": [f"label {n}" for n in range(9)]}))
+        self.write("other.py", RISKY)
+        output, _ = self.on_github("job.py", "other.py")
+        self.assertEqual(output.count("::warning "), 10)
+        for summary in (str(self.home), None):  # a folder, and not on GitHub at all
+            self.env["GITHUB_STEP_SUMMARY"] = summary
+            if summary is None:
+                del self.env["GITHUB_STEP_SUMMARY"]
+            result = self.run_program([PROGRAM, "check", "--github", "job.py"])
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertEqual("::error title=own-your-code::" in result.stdout, summary is not None)
+
     def test_debt_command_lists_high_first_and_summarises_30_days(self):
         today = date.today().isoformat()
         self.write(

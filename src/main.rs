@@ -6,6 +6,7 @@ mod command;
 mod config;
 mod docstring;
 mod files;
+mod github;
 mod install;
 mod json_file;
 mod look;
@@ -66,6 +67,9 @@ enum Command {
         /// Check everything that HEAD has and this branch does not, like in a pull request
         #[arg(long, value_name = "BRANCH", conflicts_with_all = ["staged", "paths"])]
         base: Option<String>,
+        /// Show the result in the pull request, when this runs in GitHub Actions
+        #[arg(long)]
+        github: bool,
         /// Specific files to check instead of uncommitted git changes
         paths: Vec<PathBuf>,
     },
@@ -121,8 +125,8 @@ fn main() {
         Some(Command::Install { target, mode }) => install(target, mode),
         Some(Command::Uninstall { target }) => uninstall(target),
         Some(Command::Status) => install::status(),
-        Some(Command::Check { staged, base, paths }) => {
-            reminder::check_cli(&paths, staged, base.as_deref(), dir)
+        Some(Command::Check { staged, base, github, paths }) => {
+            reminder::check_cli(&paths, staged, base.as_deref(), github, dir)
         }
         Some(Command::Debt) => reminder::debt(dir),
         Some(Command::Explained) => reminder::explained(dir),
