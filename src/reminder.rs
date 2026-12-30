@@ -409,11 +409,11 @@ impl Repository {
     }
 }
 
-/// The settings of a project, as they are in its last commit. Null if there are none, and None if
-/// they are broken. What is only on the disk does not count: an agent could write "quiet" there and
-/// then commit anything.
-pub fn committed_settings(root: &Path, git: &Git) -> Option<Value> {
-    let text = git.run(root, &format!("show HEAD:{SETTINGS}"), &[]).unwrap_or_default();
+/// The settings of a project, as they are in a commit like "HEAD". Null if there are none, and None
+/// if they are broken. What is only on the disk does not count: an agent could write "quiet" there
+/// and then commit anything.
+pub fn committed_settings(root: &Path, commit: &str, git: &Git) -> Option<Value> {
+    let text = git.run(root, &format!("show {commit}:{SETTINGS}"), &[]).unwrap_or_default();
     if text.trim().is_empty() {
         return Some(Value::Null);
     }
@@ -422,7 +422,7 @@ pub fn committed_settings(root: &Path, git: &Git) -> Option<Value> {
 
 /// Decides if the commit has to wait, and remembers that. Returns the mode and the risky places.
 fn check(repo: &Repository, commit: &Commit, git: &Git) -> Option<(Mode, Risks)> {
-    let settings = committed_settings(&repo.root, git)?;
+    let settings = committed_settings(&repo.root, "HEAD", git)?;
     let own_mode = Config::load().unwrap_or_default().mode;
     let mode = settings["mode"].as_str().and_then(Mode::from_name).unwrap_or(own_mode);
     if mode == Mode::Quiet {
@@ -479,7 +479,7 @@ struct Risks {
 
 impl Risks {
     fn find(repo: &Repository, commit: &Commit, rules: &Rules, git: &Git) -> Option<Risks> {
-        let risky = find_risky_lines(repo, commit, rules, git)?;
+        let risky = risky_lines_of(repo, commit, rules, git)?;
         let seen = read(&repo.seen).ok()?;
         let mut seen: HashSet<String> = seen.split_whitespace().map(String::from).collect();
         let mut risks = Risks::default();
@@ -518,9 +518,8 @@ impl Risks {
     }
 }
 
-/// Risky lines that this commit actually adds or removes (excluding lines that only moved or came
-/// from the other branch of a merge).
-fn find_risky_lines(
+/// The risky lines of a commit, and why they are risky.
+fn risky_lines_of(
     repo: &Repository,
     commit: &Commit,
     rules: &Rules,
@@ -528,11 +527,33 @@ fn find_risky_lines(
 ) -> Option<Vec<(Line, String)>> {
     // In a merge, the lines of the other branch are in the repository already.
     let merged = diff(&repo.root, "HEAD...MERGE_HEAD", &[], git).unwrap_or_default();
+    Some(find_risky_lines(changed_lines(repo, commit, git)?, &merged, repo, rules, git))
+}
+
+/// The same for everything that HEAD has and `base` has not, like in a pull request.
+fn risky_lines_since(base: &str, repo: &Repository, git: &Git) -> Option<Vec<(Line, String)>> {
+    // The commit where the two branches parted, because what came after that in `base` is not ours.
+    let fork = git.run(&repo.root, "merge-base", &[base.to_string(), "HEAD".to_string()])?;
+    let fork = fork.trim();
+    // Not with the settings of HEAD. Otherwise a pull request could switch off its own check.
+    let rules = Rules::new(&committed_settings(&repo.root, base, git).unwrap_or_default());
+    let lines = diff(&repo.root, &format!("{fork} HEAD"), &[], git)?;
+    Some(find_risky_lines(lines, &[], repo, &rules, git))
+}
+
+/// Which of these changed lines are risky, and why. Leaves out what has only moved, and what is in
+/// `merged`, because that is not new.
+fn find_risky_lines(
+    lines: Vec<Line>,
+    merged: &[Line],
+    repo: &Repository,
+    rules: &Rules,
+    git: &Git,
+) -> Vec<(Line, String)> {
     let merged: HashSet<_> =
         merged.iter().map(|line| (line.path.as_str(), line.text.trim_end())).collect();
     let mut found = Vec::new();
     let mut known = HashSet::new();
-    let lines = changed_lines(repo, commit, git)?;
     let weaker = weaker_tests(&lines, rules, &merged);
     let (added, packages) = compare_packages(&lines, rules, &merged, repo, git);
     let mut lines = lines.into_iter().peekable();
@@ -578,7 +599,7 @@ fn find_risky_lines(
     if !rules.is_off(ADDS_PACKAGE) {
         risky.extend(added.into_iter().map(|line| (line, ADDS_PACKAGE.to_string())));
     }
-    Some(risky)
+    risky
 }
 
 /// Finds out if this commit turns more tests off than on, or removes more checks than it adds. One
@@ -731,7 +752,7 @@ fn read_sources(
     let is_late = || limit.is_some_and(|limit| Instant::now() >= limit);
     let mut contents = HashMap::new();
     let (on_disk, in_git): (Vec<_>, Vec<_>) =
-        sources.iter().partition(|source| source.version == Version::Disk);
+        sources.iter().partition(|source| source.version.is_none());
 
     for source in on_disk {
         if is_late() {
@@ -756,7 +777,7 @@ fn read_sources(
         if is_late() {
             break;
         }
-        let version = if source.version == Version::Head { "HEAD" } else { ":0" };
+        let version = source.version.as_deref().unwrap_or_default();
         // After an error, nobody knows where the next answer starts.
         match ask_for_file(&mut stdin, &mut reader, &format!("{version}:{}", source.path)) {
             Ok(Some(content)) => _ = contents.insert(source.clone(), content),
@@ -812,16 +833,11 @@ fn read_code(file: &Path) -> Option<Vec<u8>> {
 /// Where the whole file of a line is.
 #[derive(PartialEq, Eq, Hash)]
 struct Source {
-    version: Version,
+    /// How git calls this version: "HEAD", another commit, or ":0" for what is staged. None is the
+    /// file on the disk.
+    version: Option<String>,
     /// For a removed line of a renamed file, this is the old name.
     path: String,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Version {
-    Head,
-    Index,
-    Disk,
 }
 
 /// One line that the commit adds or removes.
@@ -889,7 +905,7 @@ fn new_files(repo: &Repository, commit: &Commit, git: &Git) -> Option<Vec<Line>>
     let names = git.run(&commit.folder, question, &commit.added)?;
     for name in names.split('\0') {
         let Some(content) = read_code(&repo.root.join(name)) else { continue };
-        let source = Source { version: Version::Disk, path: name.to_string() };
+        let source = Source { version: None, path: name.to_string() };
         let file = Rc::new(Versions { old: None, new: Some(Rc::new(source)) });
         for (index, text) in String::from_utf8_lossy(&content).lines().enumerate() {
             let (path, text) = (name.to_string(), text.to_string());
@@ -900,7 +916,8 @@ fn new_files(repo: &Repository, commit: &Commit, git: &Git) -> Option<Vec<Line>>
     Some(lines)
 }
 
-/// The added and removed lines since "HEAD", or only what is staged with "--cached".
+/// The added and removed lines since "HEAD", only what is staged with "--cached", or what happened
+/// between two commits with "old new".
 /// Streams git's output and skips huge files so a vendored bundle cannot blow past the timeout.
 fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<Line>> {
     // Every one of these can be different in the user's own git settings.
@@ -911,9 +928,12 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
     let mut reader = BufReader::new(stdout);
     let mut lines = Vec::new();
     let mut path = String::new();
-    // "-p" compares the disk with the index, "--cached" the index with HEAD.
-    let old_version = if since == "-p" { Version::Index } else { Version::Head };
-    let new_version = if since == "--cached" { Version::Index } else { Version::Disk };
+    let (old_version, new_version) = match since.split_once(' ') {
+        Some((old, new)) => (Some(old), Some(new)),
+        None if since == "--cached" => (Some("HEAD"), Some(":0")),
+        None if since == "-p" => (Some(":0"), None), // the disk compared with the index
+        None => (Some("HEAD"), None),
+    };
     let mut old_source = None;
     let mut file = Rc::new(Versions { old: None, new: None });
     let mut old_number = 0;
@@ -997,7 +1017,10 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
             if let Some(name) = name {
                 path = name.to_string();
             }
-            let source = |version| Some(Rc::new(Source { version, path: name?.to_string() }));
+            let source = |version: Option<&str>| {
+                let version = version.map(String::from);
+                Some(Rc::new(Source { version, path: name?.to_string() }))
+            };
             if line.starts_with('-') {
                 old_source = source(old_version);
             } else {
@@ -1051,7 +1074,12 @@ pub fn skip(reason: &str, dir: Option<&Path>) -> Result<(), String> {
 }
 
 /// Dry-run of the risk rules and `.own-your-code.json` validation. Never mutates git state.
-pub fn check_cli(paths: &[PathBuf], staged: bool, dir: Option<&Path>) -> Result<(), String> {
+pub fn check_cli(
+    paths: &[PathBuf],
+    staged: bool,
+    base: Option<&str>,
+    dir: Option<&Path>,
+) -> Result<(), String> {
     let git = Git::plain();
     let start = dir.unwrap_or_else(|| Path::new("."));
     let repo = Repository::at(start, &git);
@@ -1117,23 +1145,23 @@ pub fn check_cli(paths: &[PathBuf], staged: bool, dir: Option<&Path>) -> Result<
         }
     } else {
         let repo = repo.ok_or("Not inside a Git repository. Pass files to check them directly.")?;
-        let commit = if staged {
-            Commit {
-                folder: repo.root.clone(),
-                added: Vec::new(),
-                takes_tracked: false,
-                is_answered: false,
-            }
+        let risky = if let Some(base) = base {
+            risky_lines_since(base, &repo, &git).ok_or_else(|| {
+                format!(
+                    "Cannot compare with \"{base}\". Does it exist in this repository? \
+                     In GitHub Actions, actions/checkout needs \"fetch-depth: 2\"."
+                )
+            })?
         } else {
-            Commit {
+            let commit = Commit {
                 folder: repo.root.clone(),
-                added: vec![":/".to_string()],
-                takes_tracked: true,
+                added: if staged { Vec::new() } else { vec![":/".to_string()] },
+                takes_tracked: !staged,
                 is_answered: false,
-            }
+            };
+            risky_lines_of(&repo, &commit, &rules, &git)
+                .ok_or("Cannot inspect changes in this Git repository.")?
         };
-        let risky = find_risky_lines(&repo, &commit, &rules, &git)
-            .ok_or("Cannot inspect changes in this Git repository.")?;
         for (line, label) in risky {
             let prefix = if line.is_added { "+" } else { "-" };
             findings.push((format!("{prefix} {}:{}", line.path, line.number), label));

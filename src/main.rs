@@ -63,6 +63,9 @@ enum Command {
         /// Check only what is staged for commit
         #[arg(long, conflicts_with = "paths")]
         staged: bool,
+        /// Check everything that HEAD has and this branch does not, like in a pull request
+        #[arg(long, value_name = "BRANCH", conflicts_with_all = ["staged", "paths"])]
+        base: Option<String>,
         /// Specific files to check instead of uncommitted git changes
         paths: Vec<PathBuf>,
     },
@@ -118,7 +121,9 @@ fn main() {
         Some(Command::Install { target, mode }) => install(target, mode),
         Some(Command::Uninstall { target }) => uninstall(target),
         Some(Command::Status) => install::status(),
-        Some(Command::Check { staged, paths }) => reminder::check_cli(&paths, staged, dir),
+        Some(Command::Check { staged, base, paths }) => {
+            reminder::check_cli(&paths, staged, base.as_deref(), dir)
+        }
         Some(Command::Debt) => reminder::debt(dir),
         Some(Command::Explained) => reminder::explained(dir),
         Some(Command::Skip { reason }) => reminder::skip(&reason.join(" "), dir),

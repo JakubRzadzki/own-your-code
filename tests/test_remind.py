@@ -1211,6 +1211,78 @@ class RemindTest(unittest.TestCase):
         self.assertEqual(invalid.returncode, 1)
         self.assertIn('unknown key "ignored"', invalid.stderr)
 
+    # Compare with another branch
+
+    def places(self, *arguments, **options):
+        """The places that `own-your-code check` finds, like "+ job.py:1 writes or deletes data"."""
+        result = self.run_program([PROGRAM, "check", *arguments], **options)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        lines = re.findall(r"^.*:\d+  .+$", result.stdout, re.MULTILINE)
+        return sorted(line.replace("  ", " ") for line in lines)
+
+    def test_check_compares_with_a_branch(self):
+        self.commit({"auth.py": "check_permission(user)\nrun()\n", "requirements.txt": "flask\n"})
+        self.git("branch", "trunk")
+        self.git("checkout", "-q", "-b", "feature")
+        self.commit({"auth.py": "run()\n"})
+        self.commit({"jobs/job.py": RISKY, "requirements.txt": "flask\nrich\n"})
+        self.git("checkout", "-q", "trunk")
+        self.commit({"after_the_fork.py": RISKY})
+        self.git("checkout", "-q", "feature")
+        self.write("not_committed.py", RISKY)
+        self.write("jobs/job.py", "")
+        expected = [
+            "+ jobs/job.py:1 writes or deletes data",
+            "+ requirements.txt:2 adds a package",
+            "- auth.py:1 handles access or secrets",
+        ]
+        self.assertEqual(self.places("--base", "trunk"), expected)
+        self.assertEqual(self.places("--base", "trunk", cwd=self.repo / "jobs"), expected)
+        self.assertEqual(self.places("--base", "HEAD"), [])
+        self.assertFalse((self.repo / ".git/own-your-code-seen").exists())
+
+    def test_check_reads_docstrings_of_both_branches(self):
+        text = '"""Pays users.\n\nThe price is in {}.\n"""\n'
+        self.commit({"added.py": "run()\n", "removed.py": text.format("cents")})
+        self.git("branch", "trunk")
+        self.commit({"added.py": text.format("euros"), "removed.py": "run()\n"})
+        # On the disk, the same lines are no docstrings any more.
+        self.write("added.py", "price\n" * 5)
+        self.write("removed.py", "price\n" * 5)
+        self.assertEqual(self.places("--base", "trunk"), [])
+
+    def test_a_branch_cannot_change_the_settings_for_its_own_check(self):
+        self.git("checkout", "-q", "-b", "trunk")
+        self.git("branch", "feature")
+        self.commit({".own-your-code.json": '{"ignore": ["old/*"]}'})
+        self.git("checkout", "-q", "feature")
+        self.commit({".own-your-code.json": '{"ignore": ["*"]}', "job.py": RISKY, "old/job.py": RISKY})
+        places = self.places("--base", "trunk")
+        self.assertIn("+ job.py:1 writes or deletes data", places)
+        self.assertIn("+ .own-your-code.json:1 changes what own-your-code checks", places)
+        self.assertNotIn("old/job.py", " ".join(places))
+
+    def test_check_works_in_a_clone_like_the_one_of_github_actions(self):
+        self.git("checkout", "-q", "-b", "trunk")
+        self.git("checkout", "-q", "-b", "feature")
+        self.commit({"job.py": RISKY})
+        self.git("checkout", "-q", "trunk")
+        self.commit({"after_the_fork.py": RISKY})
+        # GitHub merges the pull request for the check, and actions/checkout fetches only this.
+        self.git("merge", "-q", "--no-edit", "feature")
+        for depth in ("1", "2"):
+            with self.subTest(depth):
+                clone = self.home / depth
+                self.git("clone", "-q", "--depth", depth, self.repo.as_uri(), str(clone))
+                if depth == "2":
+                    found = ["+ job.py:1 writes or deletes data"]
+                    self.assertEqual(self.places("--base", "HEAD^1", cwd=clone), found)
+                    continue
+                result = self.run_program([PROGRAM, "check", "--base", "HEAD^1"], cwd=clone)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn("HEAD^1", result.stderr)
+                self.assertIn("fetch-depth: 2", result.stderr)
+
     def test_debt_command_lists_high_first_and_summarises_30_days(self):
         today = date.today().isoformat()
         self.write(

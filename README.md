@@ -82,7 +82,7 @@ own-your-code                                                 the menu
 own-your-code install --agent kiro,claude --mode strict --yes
 own-your-code install --project .                             only the skills, in this repository
 own-your-code status                                          what is installed, where, in which mode
-own-your-code check [--staged | files...]                     preview high-risk changes and validate .own-your-code.json
+own-your-code check [--staged | --base main | files...]       preview high-risk changes and validate .own-your-code.json
 own-your-code debt                                            list open items in .understanding/debt.md
 own-your-code uninstall [--agent kiro]
 own-your-code explained                                       strict: the paused code was explained
@@ -94,6 +94,8 @@ own-your-code skip "hotfix, I will go through it on Monday"   strict: commit wit
 `check` shows which lines the reminder would call risky, and why. Below them, it asks one question about each kind of risk:
 
 ![own-your-code check lists five risky lines of a job that loads costs](docs/check.png)
+
+With `--base main`, it looks at everything that your branch has and `main` does not, like a pull request.
 
 ## What it changes on your computer
 
@@ -176,7 +178,7 @@ Add `.own-your-code.json` to the repository. Everything in it is optional.
 
 `mode` replaces your own mode in this repository. `high`, `ignore` and `patterns` change what counts as risky. `off` switches off a kind of risk, with the name that `check` prints: in a shop, prices are everywhere, so there it can help to mark only the important folders as `high`. `notes` gives the agent facts for better questions.
 
-The settings count once they are committed. Otherwise an agent could switch the reminder off and then commit anything. For the same reason, a commit that changes them is paused too. To try them out before that, run `own-your-code check`: it uses the file on your disk, and tells you when something in it is wrong.
+The settings count once they are committed. Otherwise an agent could switch the reminder off and then commit anything. For the same reason, a commit that changes them is paused too. To try them out before that, run `own-your-code check`: it uses the file on your disk, and tells you when something in it is wrong. Only `check --base main` uses the settings of `main`, so that a pull request cannot switch off its own check.
 
 ## Limits
 

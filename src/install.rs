@@ -585,7 +585,7 @@ fn is_home(folder: &Path) -> bool {
 
 /// The mode that this repository asks for in its own settings.
 fn mode_of_repository() -> Option<Mode> {
-    let settings = reminder::committed_settings(&repository()?, &reminder::Git::plain())?;
+    let settings = reminder::committed_settings(&repository()?, "HEAD", &reminder::Git::plain())?;
     Mode::from_name(settings["mode"].as_str()?)
 }
 
