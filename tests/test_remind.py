@@ -53,6 +53,12 @@ class RemindTest(unittest.TestCase):
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text, "utf-8")
 
+    def commit(self, files):
+        for path, text in files.items():
+            self.write(path, text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "files")
+
     def hook(self, command=COMMIT, payload=None, cwd=None):
         payload = payload or {"tool_name": "Bash", "tool_input": {"command": command}}
         text = json.dumps({"cwd": str(cwd or self.repo), **payload})
@@ -180,6 +186,101 @@ class RemindTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         check = self.run_program([PROGRAM, "check", "users.py"])
         self.assertEqual(check.stdout, "No high-risk changes found.\n")
+
+    def test_a_check_less_weakens_a_test(self):
+        test = "def test_total():\n    assert total([]) == 0\n    assert total([3]) == 3\n"
+        cases = {
+            "tests/test_deleted.py": ("    assert total([3]) == 3\n", ""),
+            "tests/test_only_a_comment_now.py": ("    assert total([3])", "    # assert total([3])"),
+            "tests/test_always_true_now.py": ("total([3]) == 3", "True"),
+        }
+        for path, change in cases.items():
+            self.commit({path: test})
+            self.write(path, test.replace(*change))
+            self.assertIn(f"- {path}:3 weakens a test\n", self.hook().stderr)
+            self.assertEqual(self.hook().returncode, 0)
+
+    def test_deleting_all_tests_weakens_them_in_one_place(self):
+        test = "def test_a():\n    assert a() == 1\n    assert b() == 2\n"
+        self.commit({"tests/test_a.py": test, "tests/test_b.py": test})
+        for path in ("tests/test_a.py", "tests/test_b.py"):
+            (self.repo / path).unlink()
+        result = self.hook()
+        self.assertIn("- tests/test_a.py:2 weakens a test\n", result.stderr)
+        self.assertNotIn("test_b.py", result.stderr)
+
+    def test_skipping_a_test_weakens_it(self):
+        skip = "@pytest.mark.skip\n"
+        first = "def test_a():\n    assert a() == 1\n"
+        second = "def test_b():\n    assert b() == 1\n"
+        self.commit({"tests/test_a.py": first + second})
+        self.write("tests/test_a.py", skip + first + second)
+        self.assertIn("- tests/test_a.py:1 weakens a test\n", self.hook().stderr)
+        self.assertEqual(self.hook().returncode, 0)
+        self.git("commit", "-qam", "skip the first")
+        self.write("tests/test_a.py", skip + first + skip + second)
+        self.assertIn("- tests/test_a.py:4 weakens a test\n", self.hook().stderr)
+
+    def test_new_checks_elsewhere_do_not_hide_a_skipped_test(self):
+        self.commit({"tests/test_a.py": "def test_a():\n    assert a()\n\ndef test_b():\n    b()\n"})
+        self.write(
+            "tests/test_a.py",
+            "@pytest.mark.skip\ndef test_a():\n    assert a()\n\ndef test_b():\n    assert b()\n",
+        )
+        self.assertIn("- tests/test_a.py:1 weakens a test\n", self.hook().stderr)
+
+    def test_turning_a_test_on_does_not_hide_a_deleted_check(self):
+        test = "@pytest.mark.skip\ndef test_a():\n    assert a()\n    assert b()\n"
+        self.commit({"tests/test_a.py": test})
+        self.write("tests/test_a.py", "def test_a():\n    assert a()\n")
+        self.assertIn("- tests/test_a.py:4 weakens a test\n", self.hook().stderr)
+
+    def test_these_changes_do_not_weaken_a_test(self):
+        total = "def test_total():\n    assert total([3]) == 3\n"
+        name = "def test_name():\n    assert name() == 'a'\n"
+        skipped = "@pytest.mark.skip\ndef test_user():\n    assert user()\n"
+        before = {
+            "tests/test_shop.py": total + name,
+            "tests/test_user.py": skipped,
+            "tests/data.md": "assert x\n",
+            "shop.py": "assert x\n",
+        }
+        cases = {
+            "another result": {"tests/test_shop.py": (total + name).replace("3", "4")},
+            "two checks instead of one": {
+                "tests/test_shop.py": total
+                + "def test_name():\n    assert name()\n    assert len(name()) == 1\n"
+            },
+            "in another file": {"tests/test_shop.py": total, "tests/test_name.py": name},
+            "a skipped test in another file": {"tests/test_user.py": "", "tests/test_b.py": skipped},
+            "no longer skipped": {"tests/test_user.py": skipped.replace("@pytest.mark.skip\n", "")},
+            "a new test that is skipped on Windows": {
+                "tests/test_new.py": "@pytest.mark.skipif(WINDOWS)\ndef test_c():\n    assert c()\n"
+            },
+            "not in a test": {"shop.py": ""},
+            "in a text": {"tests/data.md": ""},
+        }
+        for case, after in cases.items():
+            with self.subTest(case):
+                self.commit(before)
+                for path, text in after.items():
+                    self.write(path, text)
+                self.assertEqual(self.hook().stderr, "")
+                self.git("reset", "-q", "--hard")
+                self.git("clean", "-qfd")
+
+    def test_a_test_file_with_a_new_name_is_not_weaker(self):
+        test = "def test_a():\n    assert a() == 1\n    assert b() == 2\n" + "# more\n" * 9
+        self.commit({"tests/test_a.py": test})
+        self.git("mv", "tests/test_a.py", "tests/test_b.py")
+        self.write("tests/test_b.py", test.replace("b() == 2", "b() == 3"))
+        self.assertEqual(self.hook().returncode, 0)
+
+    def test_a_project_can_ignore_its_tests(self):
+        self.set_project('{"ignore": ["tests/*"]}')
+        self.commit({"tests/test_a.py": "def test_a():\n    assert a() == 1\n"})
+        self.write("tests/test_a.py", "")
+        self.assertEqual(self.hook().returncode, 0)
 
     def test_reports_everything_when_a_quote_is_not_closed(self):
         self.write("orders.py", '"""Place orders.\n\nAll amounts are in cents.\n')
@@ -433,6 +534,7 @@ class RemindTest(unittest.TestCase):
 
     def test_a_merge_does_not_report_the_lines_of_the_other_branch(self):
         self.write("a.py", "x = 1\n")
+        self.write("test_a.py", "assert x\n")
         self.git("add", ".")
         self.git("commit", "-qm", "1")
         self.git("checkout", "-qb", "feature")
@@ -442,6 +544,7 @@ class RemindTest(unittest.TestCase):
         self.write("a.py", "x = 3\n")
         self.write("billing.py", RISKY)
         self.write("users.sql", "UPDATE users\nSET active = false;\n")
+        self.write("test_a.py", "")
         self.git("add", ".")
         self.git("commit", "-qm", "of a colleague")
         self.git("checkout", "-q", "feature")

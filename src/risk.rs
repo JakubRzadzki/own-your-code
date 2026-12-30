@@ -14,7 +14,7 @@ pub const SETTINGS: &str = ".own-your-code.json";
 const NO_CODE: &str =
     "*.md *.txt *.rst *.lock *-lock.* *.sum *.svg *.csv *.snap *.min.* *.po *.pot";
 
-/// Files with tests. A bug in them does no harm to the people who use the program.
+/// Files with tests. Only "weakens a test" looks at them.
 const TESTS: &str = "test/* tests/* */test/* */tests/* __tests__/* */__tests__/* test_* */test_* \
     tests.py */tests.py conftest.py */conftest.py *_test.go *_test.py *_test.rb *_spec.rb \
     *.test.* *.spec.*";
@@ -154,6 +154,28 @@ const TWO_LINES: &str = r#"(?xi)
     [\s"'`+.\\]* \n [\s+.]* (f?["'`]+)? \s*
     ( set | \S+\s+set | from | into )\b"#;
 
+/// Turns a test off, or lets it pass whatever happens.
+const TURNS_TEST_OFF: &str = r#"(?x)
+    # Python
+    \bpytest\.mark\.(skip|skipif|xfail)\b | \bpytest\.(skip|xfail|importorskip)\(
+    | @(unittest\.)?(skip\w*|expectedFailure)\b | \bskipTest\( | \bSkipTest\b
+    # JavaScript and TypeScript
+    | \b(it|test|describe|context|suite)(\.\w+)*\.(skip\w*|only|todo|fixme|fails|failing)(\.\w+)*\(
+    | (^|[^\w.])(xit|xdescribe|xcontext|xtest|fit|fdescribe|fcontext)[\s(]+["'`]
+    # Java, Kotlin, C#, PHP, Ruby, Go and Rust
+    | @(Disabled|Ignore)\b | \[Ignore\b | \bSkip\s*=\s*" | \bmarkTest(Skipped|Incomplete)\b
+    | ^\s*(skip|pending)\s+["'] | \bskip:\s*(true\b|["'])
+    | \b(t|b|tb|T\(\))\.Skip(f|Now)?\( | \#\[ignore
+    # assert True, assertTrue(true), Assert.IsTrue(true), assert.True(t, true), expect(true)
+    | \bassert\s+[tT]rue\s*(,|;|\#|$) | \bexpect\(\s*true\s*\)
+    | (?i: \bassert(_?true|\.ok|\.is_?true|\.true)?!?\(\s*(t,\s*)?true\s*[,)] )"#;
+
+/// Compares what the program does with what it should do.
+const CHECKS: &str = r"(?x)
+    \bassert\w*\s*[(!.] | \bassert(_\w+)?\s+[^\s,}=] | \bAssert\.\w+\( | \b(ASSERT|EXPECT)_\w+\(
+    | \b[eE]xpect\w*\s*[({] | \brefute\w*\b | \bverify\w*\s*[({] | \.[sS]hould\b
+    | \bpytest\.(raises|warns)\( | \brequire\.\w+\( | \bt\.(Error|Fatal|Fail)\w*\(";
+
 /// What looks like one of these and is not. It is taken out of a line before the rules see it.
 const HARMLESS: &str = r"(?x)
     # Puts a path or a text together, not two tables
@@ -182,6 +204,12 @@ const RISKY_FILES: [(&str, &str, &str); 5] = [
     ("writes or deletes data", "*.py", r"\.(save|delete)\(\)"),
 ];
 
+/// What a line of a test can do.
+pub enum TestLine {
+    TurnsOff,
+    Checks,
+}
+
 /// The patterns above, ready to use. Preparing them is the slowest part of the reminder.
 pub struct Rules {
     high: Vec<Regex>,
@@ -194,6 +222,8 @@ pub struct Rules {
     files: Vec<(&'static str, Vec<Regex>, Regex)>,
     lines: Vec<(&'static str, Regex)>,
     two_lines: Regex,
+    turns_test_off: Regex,
+    checks: Regex,
     custom: Vec<(String, Regex)>,
 }
 
@@ -233,6 +263,8 @@ impl Rules {
                 .into(),
             lines: RISKY_LINES.map(|(label, line)| (label, pattern(line))).into(),
             two_lines: pattern(TWO_LINES),
+            turns_test_off: pattern(TURNS_TEST_OFF),
+            checks: pattern(CHECKS),
             custom,
         }
     }
@@ -276,6 +308,22 @@ impl Rules {
             }
         }
         None
+    }
+
+    /// A file with tests. No if the project ignores it.
+    pub fn is_test(&self, path: &str) -> bool {
+        fits(&self.tests, path) && !fits(&self.no_code, path) && !fits(&self.ignored, path)
+    }
+
+    /// What this line of a test does. None if it is something else, like a comment.
+    pub fn test_line(&self, text: &str) -> Option<TestLine> {
+        if self.comment.is_match(text) || text.trim_start().starts_with("import ") {
+            None
+        } else if self.turns_test_off.is_match(text) {
+            Some(TestLine::TurnsOff)
+        } else {
+            self.checks.is_match(text).then_some(TestLine::Checks)
+        }
     }
 
     /// Why two lines are high risk together, if the first one is not high risk alone.
@@ -417,6 +465,96 @@ fn path_pattern(text: &str) -> Option<Regex> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_how_tests_are_turned_off() {
+        let rules = Rules::new(&Value::Null);
+        for line in [
+            "@pytest.mark.skip",
+            "@pytest.mark.xfail(reason=\"flaky\")",
+            "pytestmark = pytest.mark.skipif(WINDOWS, reason=\"no\")",
+            "    pytest.skip(\"later\")",
+            "@unittest.skipIf(WINDOWS, \"no\")",
+            "    @skipUnlessDBFeature(\"has_json\")",
+            "    @unittest.expectedFailure",
+            "        self.skipTest(\"later\")",
+            "        raise SkipTest",
+            "    assert True  # for now",
+            "it.skip(\"adds\", () => {",
+            "test.describe.only(\"cart\", () => {",
+            "it.skip.each([1, 2])(\"adds %s\", (n) => {",
+            "it.todo(\"adds\");",
+            "xit('adds', () => {",
+            "  fit(`adds ${n}`, () => {",
+            "  expect(true).toBe(true);",
+            "    @Disabled(\"flaky\")",
+            "    @Ignore",
+            "    [Ignore(\"flaky\")]",
+            "    [Fact(Skip = \"flaky\")]",
+            "        $this->markTestSkipped('flaky');",
+            "    skip \"flaky\"",
+            "  it \"adds\", skip: true do",
+            "  xit \"adds\" do",
+            "\tt.Skip(\"flaky\")",
+            "\ts.T().Skipf(\"flaky: %v\", err)",
+            "    #[ignore = \"flaky\"]",
+            "        assertTrue(true);",
+            "        Assert.IsTrue(true);",
+            "\tassert.True(t, true)",
+            "    assert!(true);",
+        ] {
+            assert!(matches!(rules.test_line(line), Some(TestLine::TurnsOff)), "{line}");
+        }
+    }
+
+    #[test]
+    fn knows_what_checks_something() {
+        let rules = Rules::new(&Value::Null);
+        for line in [
+            "    assert total == 3",
+            "    assert not errors",
+            "        self.assertEqual(total, 3)",
+            "    save.assert_called_once()",
+            "    with pytest.raises(ValueError):",
+            "  expect(total).toBe(3);",
+            "  expect { total }.to raise_error",
+            "  assert.equal(total, 3);",
+            "        assertEquals(true, isPaid);",
+            "        verify(orders).save(order);",
+            "        Assert.Equal(3, total);",
+            "        total.Should().Be(3);",
+            "        $this->assertSame(3, $total);",
+            "    assert_equal 3, total",
+            "    refute_nil total",
+            "\trequire.NoError(t, err)",
+            "\t\tt.Errorf(\"got %d\", total)",
+            "    assert_eq!(total, 3);",
+            "    ASSERT_EQ(total, 3);",
+        ] {
+            assert!(matches!(rules.test_line(line), Some(TestLine::Checks)), "{line}");
+        }
+    }
+
+    #[test]
+    fn knows_what_is_neither() {
+        let rules = Rules::new(&Value::Null);
+        for line in [
+            "    # assert total == 3",
+            "  // it.skip(\"adds\")",
+            "import static org.junit.Assert.assertEquals;",
+            "import assert from \"node:assert\";",
+            "const assert = require(\"assert\");",
+            "import { assert } from \"chai\";",
+            "  assertEquals,",
+            "    model.fit(x, y)",
+            "    result = fit(x, y)",
+            "        var rest = items.Skip(3);",
+            "    expected = 3",
+            "def test_skips_empty_lines():",
+        ] {
+            assert!(rules.test_line(line).is_none(), "{line}");
+        }
+    }
 
     #[test]
     fn path_patterns_work_like_fnmatch() {

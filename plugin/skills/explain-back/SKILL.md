@@ -28,7 +28,7 @@ Judge by what the code does, not by file type or path.
 
 | Risk | What belongs here | How well to understand it |
 |---|---|---|
-| High | Writes, overwrites or deletes data. Joins, deduplication, aggregations. Money. Login, permissions, secrets, personal data. Schema and API changes others depend on. Retries, concurrency, caching around writes. Infrastructure and deployment. Tools an agent can use to change something. | Fully |
+| High | Writes, overwrites or deletes data. Joins, deduplication, aggregations. Money. Login, permissions, secrets, personal data. Schema and API changes others depend on. Retries, concurrency, caching around writes. Infrastructure and deployment. Tools an agent can use to change something. Tests that are skipped now or check less than before. | Fully |
 | Medium | Ordinary logic, state handling, glue between services, read-only queries | Input, output, failure modes |
 | Low | Boilerplate, styling, logging, tests that only mirror the code, config without permissions | Skim it and run it |
 

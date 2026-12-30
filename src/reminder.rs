@@ -18,7 +18,7 @@ use crate::command::{Commit, path_from};
 use crate::config::{Config, Mode, short};
 use crate::docstring::{docstring_lines, is_python};
 use crate::files::{self, hash};
-use crate::risk::{Rules, SETTINGS, validate_settings};
+use crate::risk::{Rules, SETTINGS, TestLine, validate_settings};
 use crate::say;
 
 const MAX_SHOWN: usize = 6;
@@ -512,7 +512,9 @@ fn find_risky_lines(
         merged.iter().map(|line| (line.path.as_str(), line.text.trim_end())).collect();
     let mut found = Vec::new();
     let mut known = HashSet::new();
-    let mut lines = changed_lines(repo, commit, git)?.into_iter().peekable();
+    let lines = changed_lines(repo, commit, git)?;
+    let weaker = weaker_tests(&lines, rules, &merged);
+    let mut lines = lines.into_iter().peekable();
     while let Some(mut line) = lines.next() {
         let mut label = rules.risk_of(&line.path, &line.text);
         if let (None, Some(next)) = (&label, lines.peek())
@@ -544,7 +546,58 @@ fn find_risky_lines(
         let net = balance[line.text.trim_end()];
         line.path == SETTINGS || (net > 0 && line.is_added) || (net < 0 && !line.is_added)
     });
+    risky.extend(weaker.map(|line| (line, "weakens a test".to_string())));
     Some(risky)
+}
+
+/// Finds out if this commit turns more tests off than on, or removes more checks than it adds. One
+/// line alone cannot tell, because a test may also move to another file. Returns the first of these
+/// lines, with the text of all of them.
+fn weaker_tests(lines: &[Line], rules: &Rules, merged: &HashSet<(&str, &str)>) -> Option<Line> {
+    let mut turned_off = Vec::new();
+    let mut checks = Vec::new();
+    for block in lines.chunk_by(|line, next| line.is_followed_by(next)) {
+        if !rules.is_test(&block[0].path) {
+            continue;
+        }
+        let mut turned_off_here = Vec::new();
+        let checks_before = checks.len();
+        for line in block {
+            if merged.contains(&(line.path.as_str(), line.text.trim_end())) {
+                continue;
+            }
+            match rules.test_line(&line.text) {
+                Some(TestLine::TurnsOff) => turned_off_here.push(line),
+                Some(TestLine::Checks) => checks.push(line),
+                None => {}
+            }
+        }
+        // With its checks in the same block, a skipped test is new, deleted or has moved.
+        if checks.len() == checks_before {
+            turned_off.extend(turned_off_here);
+        }
+    }
+    // How many more of these lines are added than removed.
+    let balance = |lines: &[&Line]| -> i32 {
+        lines.iter().map(|line| if line.is_added { 1 } else { -1 }).sum()
+    };
+    let weaker: Vec<&Line> = if balance(&turned_off) > 0 {
+        turned_off.into_iter().filter(|line| line.is_added).collect()
+    } else if balance(&checks) < 0 {
+        checks.into_iter().filter(|line| !line.is_added).collect()
+    } else {
+        return None;
+    };
+    let first = weaker.first()?;
+    // With the numbers, the next "@pytest.mark.skip" in the same file looks different.
+    let text = weaker.iter().map(|line| format!("{}:{} {}", line.path, line.number, line.text));
+    Some(Line {
+        path: first.path.clone(),
+        number: first.number,
+        text: text.collect::<Vec<_>>().join("\n"),
+        is_added: first.is_added,
+        source: first.source.clone(),
+    })
 }
 
 /// Leaves out the lines inside of Python docstrings. The diff shows only the changed lines, so this
