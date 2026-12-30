@@ -10,10 +10,14 @@ use crate::config::Mode;
 /// The settings of a project, in its main folder.
 pub const SETTINGS: &str = ".own-your-code.json";
 
-/// Files that are never risky. A project can add its own with "ignore".
-const IGNORED: &str = "*.md *.txt *.rst *.lock *-lock.* *.sum *.svg *.csv *.snap *.min.* *.po *.pot \
-    test/* tests/* */test/* */tests/* __tests__/* */__tests__/* test_* */test_* tests.py \
-    */tests.py conftest.py */conftest.py *_test.go *_test.py *_test.rb *_spec.rb *.test.* *.spec.*";
+/// Files that are no code: texts, data, and what a program has written.
+const NO_CODE: &str =
+    "*.md *.txt *.rst *.lock *-lock.* *.sum *.svg *.csv *.snap *.min.* *.po *.pot";
+
+/// Files with tests. A bug in them does no harm to the people who use the program.
+const TESTS: &str = "test/* tests/* */test/* */tests/* __tests__/* */__tests__/* test_* */test_* \
+    tests.py */tests.py conftest.py */conftest.py *_test.go *_test.py *_test.rb *_spec.rb \
+    *.test.* *.spec.*";
 
 /// Classes with tests. Here, upper and lower case count on Windows too: Latest.java is no test.
 const TEST_CLASSES: &str = r"(Test|Tests|IT)\.(java|kt|cs|php)$";
@@ -181,7 +185,10 @@ const RISKY_FILES: [(&str, &str, &str); 5] = [
 /// The patterns above, ready to use. Preparing them is the slowest part of the reminder.
 pub struct Rules {
     high: Vec<Regex>,
+    /// What the project ignores.
     ignored: Vec<Regex>,
+    no_code: Vec<Regex>,
+    tests: Vec<Regex>,
     comment: Regex,
     harmless: Regex,
     files: Vec<(&'static str, Vec<Regex>, Regex)>,
@@ -212,12 +219,13 @@ impl Rules {
                 Some((label.to_string(), Regex::new(raw).ok()?))
             })
             .collect();
-        let mut ignored = paths(IGNORED);
-        ignored.push(pattern(TEST_CLASSES));
-        ignored.extend(from_project("ignore"));
+        let mut tests = paths(TESTS);
+        tests.push(pattern(TEST_CLASSES));
         Rules {
             high: from_project("high"),
-            ignored,
+            ignored: from_project("ignore"),
+            no_code: paths(NO_CODE),
+            tests,
             comment: pattern(COMMENT),
             harmless: pattern(HARMLESS),
             files: RISKY_FILES
@@ -231,18 +239,17 @@ impl Rules {
 
     /// The project wants to hear about every line of this file, even comments.
     pub fn is_high(&self, path: &str) -> bool {
-        self.high.iter().any(|pattern| pattern.is_match(path))
+        fits(&self.high, path)
     }
 
     /// Nothing in this file is risky. A project that ignores "*.json" still hears about its settings.
     fn is_ignored(&self, path: &str) -> bool {
-        path != SETTINGS && self.ignored.iter().any(|pattern| pattern.is_match(path))
+        let lists = [&self.ignored, &self.no_code, &self.tests];
+        path != SETTINGS && lists.iter().any(|patterns| fits(patterns, path))
     }
 
     /// Why this changed line is high risk. None if it is not.
     pub fn risk_of(&self, path: &str, text: &str) -> Option<Cow<'static, str>> {
-        let path_is = |patterns: &[Regex]| patterns.iter().any(|pattern| pattern.is_match(path));
-
         if text.trim().is_empty() {
             return None;
         }
@@ -258,7 +265,7 @@ impl Rules {
             }
         }
         for (label, paths, line) in &self.files {
-            if path_is(paths) && line.is_match(text) {
+            if fits(paths, path) && line.is_match(text) {
                 return Some(Cow::Borrowed(label));
             }
         }
@@ -278,6 +285,10 @@ impl Rules {
             && !self.is_ignored(path);
         is_risky.then_some(Cow::Borrowed("writes or deletes data"))
     }
+}
+
+fn fits(patterns: &[Regex], path: &str) -> bool {
+    patterns.iter().any(|pattern| pattern.is_match(path))
 }
 
 /// Checks `.own-your-code.json` for syntax errors, unknown keys, or invalid patterns.
