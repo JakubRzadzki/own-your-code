@@ -184,6 +184,8 @@ It keeps a list of the files it wrote, and changes or deletes only those. If you
 
 In a repository it installs only skills. A hook there would call a program that other people do not have.
 
+**The program never connects to the internet.** It has no network code, and none of its dependencies is a network library. Only the install scripts download something, which is the program itself. It reads your code, writes its notes into `.understanding/`, and sends nothing to anybody.
+
 ## Other ways to install
 
 Download the program by hand from the [latest release](https://github.com/JakubRzadzki/own-your-code/releases/latest), unpack it and run `./own-your-code install` in that folder (`.\own-your-code.exe install` on Windows):
