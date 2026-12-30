@@ -139,6 +139,48 @@ class RemindTest(unittest.TestCase):
             self.write(path, text)
             self.assertIn(f"{path}:{line} writes or deletes data", self.hook().stderr)
 
+    def test_reports_sql_over_two_lines(self):
+        self.write("job.py", 'run("""\n    UPDATE users\n    SET active = false\n""")\n')
+        self.assertIn("job.py:2 writes or deletes data", self.hook().stderr)
+        self.git("add", ".")
+        self.git("commit", "-qm", "job")
+        self.write("job.py", "")
+        self.assertIn("job.py:2 writes or deletes data", self.hook().stderr, "removed")
+
+    def test_two_lines_count_together_only_if_they_follow_each_other(self):
+        # In all of these, "UPDATE" and "SET" stand next to each other in the diff.
+        cases = {
+            "another line in between": {"a.sql": ("x\n", "UPDATE a\nx\nSET b = 1\n")},
+            "one removed, one added": {"a.sql": ("x\nUPDATE a\n", "new\nx\nSET b = 1\n")},
+            "two files": {"a.sql": ("", "UPDATE a\n"), "b.sql": ("x\n", "x\nSET b = 1\n")},
+        }
+        for name, files in cases.items():
+            for path, (before, _) in files.items():
+                self.write(path, before)
+            self.git("add", ".")
+            self.git("commit", "-qm", "before")
+            for path, (_, after) in files.items():
+                self.write(path, after)
+            self.assertEqual(self.hook().stderr, "", name)
+
+    def test_the_next_statement_with_the_same_first_line_is_new(self):
+        text = 'run("""\nUPDATE users\nSET {} = false\n""")\n'
+        self.write("job.py", text.format("active"))
+        self.assertEqual([self.hook().returncode, self.hook().returncode], [2, 0])
+        self.write("job.py", text.format("active") + text.format("paid"))
+        self.assertIn("job.py:6 writes or deletes data", self.hook().stderr)
+
+    def test_ignores_two_lines_of_a_docstring(self):
+        self.write(
+            "users.py",
+            'def sync():\n    """Sync the users.\n\n'
+            '    Update users\n    set by the importer.\n    """\n',
+        )
+        result = self.hook()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        check = self.run_program([PROGRAM, "check", "users.py"])
+        self.assertEqual(check.stdout, "No high-risk changes found.\n")
+
     def test_reports_everything_when_a_quote_is_not_closed(self):
         self.write("orders.py", '"""Place orders.\n\nAll amounts are in cents.\n')
         self.assertIn("orders.py:3 calculates money", self.hook().stderr)
@@ -399,6 +441,7 @@ class RemindTest(unittest.TestCase):
         self.git("checkout", "-q", "-")
         self.write("a.py", "x = 3\n")
         self.write("billing.py", RISKY)
+        self.write("users.sql", "UPDATE users\nSET active = false;\n")
         self.git("add", ".")
         self.git("commit", "-qm", "of a colleague")
         self.git("checkout", "-q", "feature")
@@ -426,6 +469,14 @@ class RemindTest(unittest.TestCase):
         self.git("add", ".")
         self.write("other.py", RISKY)
         self.assertEqual(self.hook("git add job.py other.py && git commit -m x").returncode, 0)
+
+    def test_a_statement_over_two_lines_can_move_too(self):
+        self.write("jobs/old.sql", "UPDATE users\nSET active = false;\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "old")
+        self.write("jobs/old.sql", "SELECT 1;\n")
+        self.write("jobs/new.sql", "SELECT 2;\nUPDATE users\nSET active = false;\n")
+        self.assertEqual(self.hook().returncode, 0)
 
     def test_other_line_ends_are_not_new(self):
         self.write("job.py", RISKY)

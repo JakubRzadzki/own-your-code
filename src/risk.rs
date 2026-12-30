@@ -139,6 +139,13 @@ const RISKY_LINES: [(&str, &str); 7] = [
     ),
 ];
 
+/// SQL that goes on in the next line, like "UPDATE users" and then "SET active = false". Each part
+/// can be a text of its own, so there may be quotes in between, and a +, a . or a \.
+const TWO_LINES: &str = r#"(?xi)
+    (^|["'`]) \s* ( update(\s+[^\s;]+(\s+(as\s+)?\w+)?)? | delete | insert | merge )
+    [\s"'`+.\\]* \n [\s+.]* (f?["'`]+)? \s*
+    ( set | \S+\s+set | from | into )\b"#;
+
 /// What looks like one of these and is not. It is taken out of a line before the rules see it.
 const HARMLESS: &str = r"(?x)
     # Puts a path or a text together, not two tables
@@ -175,6 +182,7 @@ pub struct Rules {
     harmless: Regex,
     files: Vec<(&'static str, Vec<Regex>, Regex)>,
     lines: Vec<(&'static str, Regex)>,
+    two_lines: Regex,
     custom: Vec<(String, Regex)>,
 }
 
@@ -211,6 +219,7 @@ impl Rules {
                 .map(|(label, files, line)| (label, paths(files), pattern(line)))
                 .into(),
             lines: RISKY_LINES.map(|(label, line)| (label, pattern(line))).into(),
+            two_lines: pattern(TWO_LINES),
             custom,
         }
     }
@@ -218,6 +227,11 @@ impl Rules {
     /// The project wants to hear about every line of this file, even comments.
     pub fn is_high(&self, path: &str) -> bool {
         self.high.iter().any(|pattern| pattern.is_match(path))
+    }
+
+    /// Nothing in this file is risky. A project that ignores "*.json" still hears about its settings.
+    fn is_ignored(&self, path: &str) -> bool {
+        path != SETTINGS && self.ignored.iter().any(|pattern| pattern.is_match(path))
     }
 
     /// Why this changed line is high risk. None if it is not.
@@ -230,9 +244,7 @@ impl Rules {
         if self.is_high(path) {
             return Some(Cow::Borrowed("marked as high risk in this project"));
         }
-        // A project that ignores "*.json" must still hear about its settings.
-        let is_ignored = path != SETTINGS && path_is(&self.ignored);
-        if is_ignored || self.comment.is_match(text) {
+        if self.is_ignored(path) || self.comment.is_match(text) {
             return None;
         }
         for (label, line) in &self.custom {
@@ -252,6 +264,14 @@ impl Rules {
             }
         }
         None
+    }
+
+    /// Why two lines are high risk together, if the first one is not high risk alone.
+    pub fn risk_of_two(&self, path: &str, lines: &str) -> Option<Cow<'static, str>> {
+        let is_risky = self.two_lines.is_match(lines)
+            && !lines.lines().any(|line| self.comment.is_match(line))
+            && !self.is_ignored(path);
+        is_risky.then_some(Cow::Borrowed("writes or deletes data"))
     }
 }
 

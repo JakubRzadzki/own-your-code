@@ -508,15 +508,26 @@ fn find_risky_lines(
 ) -> Option<Vec<(Line, String)>> {
     // In a merge, the lines of the other branch are in the repository already.
     let merged = diff(&repo.root, "HEAD...MERGE_HEAD", &[], git).unwrap_or_default();
-    let merged: HashSet<_> = merged.iter().map(|line| (&line.path, &line.text)).collect();
+    let merged: HashSet<_> =
+        merged.iter().map(|line| (line.path.as_str(), line.text.trim_end())).collect();
     let mut found = Vec::new();
     let mut known = HashSet::new();
-    for line in changed_lines(repo, commit, git)? {
-        let Some(label) = rules.risk_of(&line.path, &line.text) else { continue };
+    let mut lines = changed_lines(repo, commit, git)?.into_iter().peekable();
+    while let Some(mut line) = lines.next() {
+        let mut label = rules.risk_of(&line.path, &line.text);
+        if let (None, Some(next)) = (&label, lines.peek())
+            && line.is_followed_by(next)
+        {
+            // From here on both lines count. Otherwise the next "UPDATE users" would look the same.
+            line.text = format!("{}\n{}", line.text.trim_end(), next.text);
+            label = rules.risk_of_two(&line.path, &line.text);
+        }
+        let Some(label) = label else { continue };
         let text = line.text.trim_end().to_string();
         // Include line.number so two identical risky lines in the same file are both counted.
-        let is_new = known.insert((line.path.clone(), line.number, text.clone(), line.is_added));
-        if is_new && !merged.contains(&(&line.path, &line.text)) {
+        let is_new = known.insert((line.path.clone(), line.number, text, line.is_added));
+        let is_merged = |text: &str| merged.contains(&(&line.path, text.trim_end()));
+        if is_new && !line.text.split('\n').all(is_merged) {
             found.push((line, label.into_owned()));
         }
     }
@@ -559,7 +570,8 @@ fn without_docstrings(
     risky.retain(|(line, _)| {
         let lines = docstrings.get(&line.source).filter(|_| can_skip(line));
         // The text can differ if the file has changed since, or if git converts it.
-        lines.and_then(|lines| lines.get(&line.number)) != Some(&line.text.trim_end())
+        let text = line.text.lines().next().unwrap_or_default();
+        lines.and_then(|lines| lines.get(&line.number)) != Some(&text.trim_end())
     });
     risky
 }
@@ -675,9 +687,16 @@ enum Version {
 struct Line {
     path: String,
     number: usize,
+    /// If the line is risky only together with the next one, both of them.
     text: String,
     is_added: bool,
     source: Rc<Source>,
+}
+
+impl Line {
+    fn is_followed_by(&self, next: &Line) -> bool {
+        (&self.path, self.is_added, self.number + 1) == (&next.path, next.is_added, next.number)
+    }
 }
 
 /// Every line that the commit changes.
@@ -915,11 +934,17 @@ pub fn check_cli(paths: &[PathBuf], staged: bool, dir: Option<&Path>) -> Result<
             } else {
                 HashMap::new()
             };
-            for (index, text) in String::from_utf8_lossy(&content).lines().enumerate() {
+            let content = String::from_utf8_lossy(&content);
+            let mut lines = content.lines().enumerate().peekable();
+            while let Some((index, text)) = lines.next() {
                 if docstrings.contains_key(&(index + 1)) {
                     continue;
                 }
-                if let Some(label) = rules.risk_of(&display, text) {
+                let label = rules.risk_of(&display, text).or_else(|| {
+                    let (_, next) = lines.peek()?;
+                    rules.risk_of_two(&display, &format!("{text}\n{next}"))
+                });
+                if let Some(label) = label {
                     findings.push((format!("{display}:{}", index + 1), label.into_owned()));
                 }
             }
