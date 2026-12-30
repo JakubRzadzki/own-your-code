@@ -17,6 +17,7 @@ mod menu;
 mod packages;
 mod reminder;
 mod risk;
+mod silent;
 mod stats;
 mod steps;
 
@@ -126,6 +127,44 @@ enum Command {
         #[arg(long, value_name = "TEXT", requires = "what", allow_hyphen_values = true)]
         avoid: Option<String>,
     },
+    /// Write down what fails without anybody noticing, close one of these, or list the open ones
+    SilentFailures {
+        /// What goes wrong, like "an error of the source is thrown away"
+        #[arg(allow_hyphen_values = true, requires_all = ["at", "seen", "really", "fix"])]
+        what: Option<String>,
+        /// The file and the function, like "jobs/load.py load()"
+        #[arg(long, value_name = "PLACE", requires = "what")]
+        at: Option<String>,
+        /// What you see then, like "the job ends without an error"
+        #[arg(long, value_name = "TEXT", requires = "what", allow_hyphen_values = true)]
+        seen: Option<String>,
+        /// What really happens, like "the day is missing in the report"
+        #[arg(long, value_name = "TEXT", requires = "what", allow_hyphen_values = true)]
+        really: Option<String>,
+        /// What prevents it or makes somebody notice, like "let the error through"
+        #[arg(long, value_name = "TEXT", requires = "what", allow_hyphen_values = true)]
+        fix: Option<String>,
+        /// Somebody would notice this one now
+        #[arg(long, value_name = "NUMBER", conflicts_with_all = ["what", "at", "seen", "really", "fix"])]
+        fixed: Option<usize>,
+        /// This one may stay silent
+        #[arg(
+            long,
+            value_name = "NUMBER",
+            requires = "why",
+            conflicts_with_all = ["what", "at", "seen", "really", "fix", "fixed"]
+        )]
+        accepted: Option<usize>,
+        /// Why nobody has to notice it, like "it is only a cache"
+        #[arg(
+            long,
+            value_name = "TEXT",
+            requires = "accepted",
+            conflicts_with = "fixed",
+            allow_hyphen_values = true
+        )]
+        why: Option<String>,
+    },
     /// Strict mode: the paused code has been explained
     Explained,
     /// Strict mode: commit without explaining, and write down why
@@ -197,6 +236,19 @@ fn main() {
             }
             _ => lessons::list(dir),
         },
+        Some(Command::SilentFailures { what, at, seen, really, fix, fixed, accepted, why }) => {
+            if let (Some(what), Some(at), Some(seen), Some(really), Some(fix)) =
+                (what, at, seen, really, fix)
+            {
+                silent::add([&at, &what, &seen, &really, &fix], dir)
+            } else if let Some(number) = fixed {
+                silent::fixed(number, dir)
+            } else if let (Some(number), Some(why)) = (accepted, why) {
+                silent::accepted(number, &why, dir)
+            } else {
+                silent::list(dir)
+            }
+        }
         Some(Command::Explained) => reminder::explained(dir),
         Some(Command::Skip { reason }) => reminder::skip(&reason.join(" "), dir),
     };

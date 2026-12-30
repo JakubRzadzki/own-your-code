@@ -235,7 +235,7 @@ fn is_there(root: &Path, place: &str) -> bool {
 }
 
 /// Changes one line of the list, and nothing else in the file.
-fn change_line(file: &Path, text: &str, line: usize, new: &str) -> Result<(), String> {
+pub fn change_line(file: &Path, text: &str, line: usize, new: &str) -> Result<(), String> {
     let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
     let end = &lines[line][lines[line].trim_end_matches(['\r', '\n']).len()..];
     let new = format!("{new}{end}");
@@ -264,9 +264,16 @@ pub fn add(repo: &Repository, items: &str) -> Result<(), String> {
     add_to(DEBT, "# Understanding debt\n\n", repo, items)
 }
 
-/// Adds lines to a file in .understanding, with a heading if it is new. This folder is private, so
-/// git must not see it.
+/// Adds lines to a file in .understanding, with a heading if it is new.
 pub fn add_to(file: &str, heading: &str, repo: &Repository, lines: &str) -> Result<(), String> {
+    keep_private(repo)?;
+    let file = repo.root.join(file);
+    let heading = if read(&file)?.is_empty() { heading } else { "" };
+    append(&file, &format!("{heading}{lines}"))
+}
+
+/// The folder .understanding is private, so git must not see it.
+pub fn keep_private(repo: &Repository) -> Result<(), String> {
     let git = Git::plain();
     let exclude = git
         .run(&repo.root, "rev-parse --git-path info/exclude", &[])
@@ -275,9 +282,15 @@ pub fn add_to(file: &str, heading: &str, repo: &Repository, lines: &str) -> Resu
     if !read(&exclude)?.lines().any(|line| line.trim() == ".understanding/") {
         append(&exclude, ".understanding/\n")?;
     }
-    let file = repo.root.join(file);
-    let heading = if read(&file)?.is_empty() { heading } else { "" };
-    append(&file, &format!("{heading}{lines}"))
+    Ok(())
+}
+
+/// Did this user or their agent write what is in .understanding? What is in Git can come from
+/// somebody else, and then it could tell the agent anything. That is also true for a link or a
+/// submodule with the name of our folder, and on Windows and macOS for a name with capital letters.
+pub fn is_private(repo: &Repository, git: &Git) -> bool {
+    let in_git = git.run(&repo.root, "ls-files -- :(icase).understanding", &[]);
+    in_git.is_some_and(|files| files.is_empty())
 }
 
 /// Lists open items in `.understanding/debt.md`, high risk first then oldest first, with a 30-day

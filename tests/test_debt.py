@@ -1,5 +1,5 @@
-"""Tests for what people did not understand: the list in .understanding, its reviews, and what they
-can learn from it.
+"""Tests for the private notes in .understanding: what people did not understand and when it comes
+back, what they can learn from it, what went wrong, and what still fails without anybody noticing.
 Run: cargo build, then python -m unittest discover tests
 
 They set the date of today for the program, because nobody waits 60 days for a test.
@@ -25,6 +25,15 @@ LESSON = """
 - Solution: every refund has an idempotency key
 - Avoid: run every test that moves money twice
 """
+TABLE = """# Silent failures
+
+| # | Where | What goes wrong | What you see | What really happens | Fix | Status |
+|---|---|---|---|---|---|---|
+"""
+SILENT = (
+    "| 1 | `load.py load()` | an error of the source is thrown away | the job ends without an error "
+    "| the day is missing in the report | let the error through | open since 2026-12-30 |\n"
+)
 REFUND = "def refund(user):\n    pay(user)\n"
 
 # In each of these files, clean() deletes data, and everything around it is about passwords.
@@ -119,6 +128,7 @@ class DebtTest(unittest.TestCase):
         self.today = "2026-12-30"
         self.list = self.repo / ".understanding/debt.md"
         self.lessons = self.repo / ".understanding/lessons.md"
+        self.matrix = self.repo / ".understanding/silent-failures.md"
 
     def run_program(self, *arguments, cwd=None, code=0, **options):
         """Runs own-your-code and returns everything it prints."""
@@ -796,6 +806,242 @@ Some more text.
         self.write("pay/refunds.py", 'db.execute("DELETE FROM b")\n')
         self.git("add", ".")
         self.assertIn("mistake 3", self.run_program("hook", "--git", code=1))
+
+    # What fails without anybody noticing
+
+    def silent(self, what="an error of the source is thrown away", at="load.py load()",
+               seen="the job ends without an error", really="the day is missing in the report",
+               fix="let the error through", **options):
+        return self.run_program(
+            "silent-failures", what, "--at", at, "--seen", seen, "--really", really, "--fix", fix, **options
+        )
+
+    def test_silent_failures_are_a_table(self):
+        self.write("load.py", "def load(): pass\n")
+        output = self.silent()
+        self.assertEqual(self.matrix.read_text("utf-8"), TABLE + SILENT)
+        self.assertEqual(len(output.splitlines()), 1)
+        self.assertIn("silent-failures.md", output)
+        self.assertNotIn("no file", output)
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=self.repo, env=self.env, capture_output=True)
+        self.assertEqual(status.stdout, b"?? load.py\n")
+
+    def test_a_silent_failure_goes_below_the_last_one(self):
+        self.write("jobs/load.py", "def load(): pass\n")
+        for end in ("\n", "\r\n"):
+            old = (TABLE + SILENT + SILENT.replace("| 1 |", "| 7 |").replace("open since", "fixed")).replace("\n", end)
+            new = SILENT.replace("| 1 |", "| 8 |").replace("load.py", "jobs/load.py").replace("\n", end)
+            for below in ("", f"{end}My own words.{end}{end}| 9 | my own table |{end}"):
+                self.write(".understanding/silent-failures.md", old + below)
+                self.silent(at="load.py:1 load()", cwd=self.repo / "jobs")
+                self.assertEqual(self.matrix.read_bytes().decode(), old + new + below)
+        self.write(".understanding/silent-failures.md", (TABLE + SILENT).rstrip("\n"))  # without a line end
+        self.silent()
+        self.assertEqual(self.matrix.read_text("utf-8"), TABLE + SILENT + SILENT.replace("| 1 |", "| 2 |"))
+
+    def test_a_silent_failure_makes_a_table_where_there_is_none(self):
+        head = TABLE.partition("\n\n")[2]
+        for old, new in (("", TABLE), (TABLE, TABLE), ("My own words.", f"My own words.\n\n{head}")):
+            self.write(".understanding/silent-failures.md", old)
+            self.silent()
+            self.assertEqual(self.matrix.read_text("utf-8"), new + SILENT)
+
+    def test_a_silent_failure_stays_in_its_row(self):
+        self.assertIn("no file a.py", self.silent("a | b", "`a.py` run()", "- c\n| 9 |", "d\ne", "--f"))
+        self.assertEqual(self.matrix.read_text("utf-8"), TABLE + (
+            "| 1 | `a.py run()` | a / b | - c / 9 / | d e | --f | open since 2026-12-30 |\n"
+        ))
+
+    def test_a_silent_failure_needs_all_its_parts(self):
+        parts = ["--at", "load.py load()", "--seen", "x", "--really", "y", "--fix", "z"]
+        for start in (0, 2, 4, 6):
+            self.run_program("silent-failures", "it broke", *parts[:start], *parts[start + 2:], code=2)
+        self.run_program("silent-failures", *parts, code=2)
+        for blank in ("what", "at", "seen", "really", "fix"):
+            self.assertIn("own-your-code silent-failures", self.silent(**{blank: " "}, code=1))
+        self.assertFalse(self.matrix.exists())
+        self.assertIn("Not inside a Git repository", self.silent(cwd=self.home, code=1))
+
+    def test_silent_failures_are_listed(self):
+        self.assertIn("No silent failures", self.run_program("silent-failures"))
+        self.silent()
+        self.silent("the job does not start", "jobs/report.py")
+        self.silent("closed already")
+        self.run_program("silent-failures", "--fixed", "3")
+        self.assertEqual(self.run_program("silent-failures"), """\
+Open silent failures: 2
+
+   1  an error of the source is thrown away
+      Where    load.py load()
+      You see  the job ends without an error
+      But      the day is missing in the report
+      Fix      let the error through
+
+   2  the job does not start
+      Where    jobs/report.py
+      You see  the job ends without an error
+      But      the day is missing in the report
+      Fix      let the error through
+
+Closed: 1. The whole table is in .understanding/silent-failures.md
+Tell your agent: "fix the silent failures"
+""")
+
+    def test_fixed_and_accepted_close_a_silent_failure(self):
+        for _ in range(3):
+            self.silent()
+        rows = [SILENT.replace("| 1 |", f"| {number} |") for number in (1, 2, 3)]
+        self.today = "2026-12-31"
+        output = self.run_program("silent-failures", "--fixed", "2")
+        self.assertIn("load.py load()", output)
+        self.assertIn("Still open: 2", output)
+        rows[1] = rows[1].replace("open since 2026-12-30", "fixed 2026-12-31")
+        self.assertEqual(self.matrix.read_text("utf-8"), TABLE + "".join(rows))
+        self.assertIn("Still open: 1", self.run_program("silent-failures", "--accepted", "3", "--why", "a | cache"))
+        rows[2] = rows[2].replace("open since 2026-12-30", "accepted 2026-12-31: a / cache")
+        self.assertEqual(self.matrix.read_text("utf-8"), TABLE + "".join(rows))
+        self.assertIn("Still open: 0", self.run_program("silent-failures", "--fixed", "1"))
+        output = self.run_program("silent-failures")
+        self.assertIn("Open silent failures: 0", output)
+        self.assertNotIn("Tell your agent", output)
+
+    def test_only_an_open_silent_failure_can_be_closed(self):
+        self.silent()
+        self.run_program("silent-failures", "--accepted", "1", code=2)  # why?
+        self.run_program("silent-failures", "--fixed", "1", "--accepted", "1", "--why", "x", code=2)
+        self.run_program("silent-failures", "--fixed", "1", "--why", "x", code=2)
+        for option in ("--fixed 1", "--accepted 1 --why x"):
+            for part in ("it-broke", "--at a.py", "--seen x", "--really y", "--fix z"):
+                self.run_program("silent-failures", *part.split(), *option.split(), code=2)
+        self.assertIn("own-your-code silent-failures", self.run_program(
+            "silent-failures", "--accepted", "1", "--why", " ", code=1))
+        self.assertEqual(self.matrix.read_text("utf-8"), TABLE + SILENT)
+        self.run_program("silent-failures", "--fixed", "1")
+        for number in ("0", "1", "2"):
+            self.assertIn(f"number {number}", self.run_program("silent-failures", "--fixed", number, code=1))
+
+    def test_silent_failures_that_an_agent_wrote(self):
+        table = """# Silent failures
+
+|  # | Where    | What goes wrong    | What you see | What really happens | Fix     | Status  |
+| -: | :------- | ------------------ | ------------ | ------------------- | ------- | ------- |
+|  1 | `a.py`   | `x \\|\\| 0` hides it | nothing      | the sum is wrong    | raise   | **Open** |
+|  2 | b.py     | it is late         | nothing      | nobody knows        | alert   | Done    |
+| #3 | c.py     | no status          | nothing      | nobody knows        | alert   |         |
+| 4  | d.py     | not all columns    | nothing      |
+|  5 | e.py     | another word       | nothing      | nobody knows        | alert   | closed (was wrong) |
+"""
+        self.write(".understanding/silent-failures.md", table)
+        output = self.run_program("silent-failures")
+        self.assertIn("Open silent failures: 3", output)
+        self.assertEqual(re.findall(r"^ {,3}(\d+)  (.+)$", output, re.MULTILINE),
+                         [("1", "`x || 0` hides it"), ("3", "no status"), ("4", "not all columns")])
+        self.assertIn("Closed: 2", output)
+        for number in "134":
+            self.run_program("silent-failures", "--fixed", number)
+        self.assertEqual(self.matrix.read_text("utf-8"), table
+                         .replace("**Open** |", "fixed 2026-12-30 |").replace("alert   |         |", "alert   | fixed 2026-12-30 |")
+                         .replace("columns    | nothing      |", "columns    | nothing      |  |  | fixed 2026-12-30 |"))
+        self.assertIn("Closed: 5", self.run_program("silent-failures"))
+
+    def test_silent_failures_do_not_damage_a_file_in_another_encoding(self):
+        self.write(".understanding/silent-failures.md", "")
+        old = (TABLE + SILENT).encode("utf-16")
+        self.matrix.write_bytes(old)
+        self.silent(code=1)
+        self.run_program("silent-failures", "--fixed", "1", code=1)
+        self.assertEqual(self.matrix.read_bytes(), old)
+
+    # The agent fixes them when it is there anyway
+
+    def test_an_agent_starts_with_the_open_silent_failures(self):
+        self.silent()
+        self.silent("closed already", "closed.py")
+        self.run_program("silent-failures", "--accepted", "2", "--why", "it is only a cache")
+        self.start_session()  # the user hears of them once a day, the agent every time
+        for source in ("startup", "resume", "clear", "compact"):
+            context = self.context(source=source)
+            self.assertIn("\n- 1: load.py load(): an error of the source is thrown away. Fix: let the error through", context)
+            self.assertIn("/own-your-code silent-failures --fixed", context)
+            self.assertNotIn("closed", context)
+        self.lesson()
+        self.assertRegex(self.context(), r"(?s)a retry paid.*\n\n.*an error of the source")
+
+    def test_an_agent_gets_only_a_few_short_silent_failures(self):
+        for number in range(12):
+            self.silent(f"failure {number}", fix="x" * 1000)
+        context = self.context(source="compact")
+        lines = [line for line in context.splitlines() if line.startswith("- ")]
+        self.assertEqual([re.search(r"failure (\d+)", line)[1] for line in lines[:-1]], [str(n) for n in range(10)])
+        self.assertIn("2 more", lines[-1])
+        self.assertLess(max(map(len, lines)), 320)
+
+    def test_a_session_says_how_many_failures_are_silent(self):
+        self.silent()
+        self.assertIn("still open in this repository: 1", self.start_session()["systemMessage"])
+        self.assertIsNotNone(self.context())  # not again today
+        self.silent()
+        self.make_list("[ ] 2026-12-01 | medium | `a.py run()` | x | review 2026-12-31")
+        self.today = "2026-12-31"
+        message = self.start_session()["systemMessage"]
+        self.assertRegex(message, "^own-your-code: 1 thing to review.*Silent failures still open.*: 2")
+        self.assertIn("fix the silent failures", message)
+        self.assertNotIn("source", message)
+        self.today = "2027-01-01"
+        self.assertIsNotNone(self.context(source="compact"))  # nobody wants to hear it in the middle of the work
+
+    def test_silent_failures_in_git_are_not_for_agents(self):
+        self.write("load.py", "db.execute('DELETE FROM days')\n")
+        self.silent()
+        self.assertIn("thrown away", self.context(source="compact"))
+        self.git("add", "-f", ".understanding/silent-failures.md")  # now it can come from somebody else
+        self.assertIsNone(self.start_session(source="compact"))
+        self.assertNotIn("thrown away", self.pause())
+        self.assertIn("thrown away", self.run_program("silent-failures"))
+
+    def test_nothing_about_silent_failures_in_quiet_mode(self):
+        self.silent()
+        self.write(".own-your-code.json", '{"mode": "quiet"}')
+        self.git("add", ".own-your-code.json")
+        self.git("commit", "-q", "-m", "quiet")
+        self.assertIsNone(self.start_session())
+
+    def test_a_session_starts_when_the_silent_failures_are_broken(self):
+        for content in ("", "|", "| 1", "| 1 |", "|||||||||", "|1||||||||", "|1|a|b\\", "| 1 | ą | ę |\\|", "|99999999999999999999|a|b|"):
+            self.write(".understanding/silent-failures.md", content)
+            self.run_program("silent-failures")  # the same code, but here a crash has another exit code
+            self.start_session(source="compact")
+        self.matrix.write_bytes(b"\xff\xfe" + SILENT.encode())
+        self.assertIn("thrown away", self.context(source="compact"))
+        self.matrix.unlink()
+        self.matrix.mkdir()
+        self.assertIsNone(self.start_session())
+
+    def test_a_pause_shows_the_silent_failures_in_the_same_files(self):
+        self.write("jobs/load.py", 'db.execute("DELETE FROM a")\n')
+        self.write("load.py", "x = 1\n")
+        self.silent("the other file", "load.py")
+        self.assertNotIn("the other file", self.pause())
+        for number in range(4):
+            self.silent(f"failure {number}", "jobs/load.py")
+        self.run_program("silent-failures", "--fixed", "2")  # failure 0
+        output = self.pause()
+        self.assertIn("\n- 3: jobs/load.py: failure 1. Fix: let the error through\n", output)
+        self.assertEqual(output.count("failure "), 3)
+        self.assertNotIn("the other file", output)
+        self.assertIn("/own-your-code silent-failures --fixed NUMBER", output)
+
+        # From another folder, the command must not close something in another repository.
+        payload = {"tool_input": {"command": f'cd "{self.repo}" && git add . && git commit -m x'}, "cwd": str(self.home)}
+        output = self.run_program("hook", cwd=self.home, code=2, input=json.dumps(payload), stdin=None)
+        self.assertRegex(output, r'/own-your-code -C ".+my repo" silent-failures --fixed NUMBER')
+        self.run_program("explained")
+
+        self.write("jobs/load.py", 'db.execute("DELETE FROM b")\n')
+        self.git("add", ".")
+        output = self.run_program("hook", "--git", code=1)
+        self.assertIn("failure 1", output)
+        self.assertRegex(output, r"own-your-code(\.exe)? silent-failures --fixed NUMBER")
 
 
 if __name__ == "__main__":

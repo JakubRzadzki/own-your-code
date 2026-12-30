@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use crate::debt::{add_to, find_place, one_line, root_of, today};
+use crate::debt::{add_to, find_place, is_private, one_line, root_of, today};
 use crate::look::wrap;
 use crate::reminder::{Git, Repository, read};
 use crate::risk::pattern;
@@ -12,8 +12,8 @@ use crate::stats::{kinds_in, remember};
 
 const LESSONS: &str = ".understanding/lessons.md";
 /// How much an agent gets to read. More of it costs more and does not help more.
-const MAX_AT_START: usize = 10;
-const MAX_AT_PAUSE: usize = 3;
+pub const MAX_AT_START: usize = 10;
+pub const MAX_AT_PAUSE: usize = 3;
 const MAX_LETTERS: usize = 150;
 
 /// One note, as it is in the file.
@@ -91,14 +91,9 @@ pub fn at_start(repo: &Repository, git: &Git) -> Option<String> {
 
 /// The lessons about these files, for a commit that has to wait. Empty if there are none.
 pub fn about(files: &[&str], repo: &Repository, git: &Git) -> String {
-    let is_about = |lesson: &Lesson| {
-        files.iter().any(|file| {
-            let rest = lesson.place.strip_prefix(file);
-            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ':']))
-        })
-    };
     let lessons = own(repo, git);
-    let lessons = lessons.iter().filter(|lesson| is_about(lesson)).filter_map(Lesson::short);
+    let lessons = lessons.iter().filter(|lesson| is_in(&lesson.place, files));
+    let lessons = lessons.filter_map(Lesson::short);
     let lessons: Vec<String> = lessons.take(MAX_AT_PAUSE).collect();
     if lessons.is_empty() {
         return String::new();
@@ -106,16 +101,18 @@ pub fn about(files: &[&str], repo: &Repository, git: &Git) -> String {
     format!("\nThis went wrong there before:\n{}", lessons.join("\n"))
 }
 
-/// The lessons that this user or their agent wrote. What is in Git can come from somebody else, and
-/// then it could tell the agent anything. That is also true for a link or a submodule with the name
-/// of our folder, and on Windows and macOS for a name with capital letters.
+/// Is a place like "refunds.py refund()" in one of these files?
+pub fn is_in(place: &str, files: &[&str]) -> bool {
+    files.iter().any(|file| {
+        let rest = place.strip_prefix(file);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', ':']))
+    })
+}
+
+/// The lessons that this user or their agent wrote.
 fn own(repo: &Repository, git: &Git) -> Vec<Lesson> {
     let lessons = parse(&read(&repo.root.join(LESSONS)).unwrap_or_default());
-    if lessons.is_empty() {
-        return lessons;
-    }
-    let in_git = git.run(&repo.root, "ls-files -- :(icase).understanding", &[]);
-    if in_git.is_some_and(|files| files.is_empty()) { lessons } else { Vec::new() }
+    if lessons.is_empty() || is_private(repo, git) { lessons } else { Vec::new() }
 }
 
 impl Lesson {
@@ -131,7 +128,7 @@ impl Lesson {
     }
 }
 
-fn cut(text: &str) -> String {
+pub fn cut(text: &str) -> String {
     let mut short: String = text.chars().take(MAX_LETTERS).collect();
     if short.len() < text.len() {
         short.push('…');

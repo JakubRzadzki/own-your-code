@@ -19,7 +19,7 @@ use crate::agents::{AGENTS, Agent, Hook, Skills, find_program};
 use crate::config::{Config, Mode, config_file, home, originals, our_folder, program, short};
 use crate::files::{self, files_in, hash_of};
 use crate::steps::{Files, Plan, Step, fold};
-use crate::{debt, json_file, look, reminder, risk, say};
+use crate::{debt, json_file, look, reminder, risk, say, silent};
 
 static SKILLS: Dir = include_dir!("$CARGO_MANIFEST_DIR/plugin/skills");
 const PLUGIN: &str = include_str!("../plugin/.claude-plugin/plugin.json");
@@ -559,6 +559,12 @@ pub fn status() -> Result<(), String> {
             let detail = if high > 0 { format!(" ({high} high risk)") } else { String::new() };
             say(&format!(
                 "\nUnderstanding debt: {open} open{detail}. Run `own-your-code debt` to list."
+            ));
+        }
+        let open = silent::count_open(&repo);
+        if open > 0 {
+            say(&format!(
+                "\nSilent failures: {open} open. Run `own-your-code silent-failures` to list."
             ));
         }
     }

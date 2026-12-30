@@ -869,9 +869,11 @@ class InstallTest(unittest.TestCase):
             "app/.understanding/debt.md",
             "# Understanding debt\n\n- [ ] 2026-12-27 | high | `a.py:1` | why\n",
         )
+        self.write("app/.understanding/silent-failures.md", "| 1 | `a.py` | it is late |\n| 2 | `b.py` | it stops |\n")
         output = self.run_program("status", cwd=self.home / "app")
         self.assertIn('Warning: .own-your-code.json: unknown key "ignored"', output)
         self.assertIn("Understanding debt: 1 open (1 high risk).", output)
+        self.assertIn("Silent failures: 2 open.", output)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@ use crate::risk::{
     validate_settings,
 };
 use crate::say;
+use crate::silent;
 use crate::stats::remember;
 
 const MAX_SHOWN: usize = 6;
@@ -40,7 +41,7 @@ const DOCSTRING_TIME: Duration = Duration::from_secs(2);
 const TIME_TO_FINISH: Duration = Duration::from_secs(1);
 /// How to call this program. Only this form works in sh, Git Bash and PowerShell, also when the
 /// home folder is "C:\Users\Jan Kowalski".
-const PROGRAM: &str = "~/.own-your-code/bin/own-your-code";
+pub const PROGRAM: &str = "~/.own-your-code/bin/own-your-code";
 /// In cmd.exe on Windows (used by Kiro), `~` does not expand.
 const CMD_PROGRAM: &str = r"%USERPROFILE%\.own-your-code\bin\own-your-code.exe";
 
@@ -197,8 +198,8 @@ fn in_time<T: Send + 'static>(check: impl FnOnce(&Git) -> Option<T> + Send + 'st
     }
 }
 
-/// What a session starts with. The user hears what comes back for a review today, and the agent gets
-/// the lessons from earlier sessions.
+/// What a session starts with. The user hears what is waiting for them, and the agent gets the notes
+/// from earlier sessions.
 fn start_of_session(payload: &Value, git: &Git) -> Option<Value> {
     let repo = Repository::at(&folder_from(payload), git)?;
     if mode_of(&committed_settings(&repo.root, "HEAD", git)?) == Mode::Quiet {
@@ -207,21 +208,37 @@ fn start_of_session(payload: &Value, git: &Git) -> Option<Value> {
     let mut answer = json!({});
     // A long session also starts again in the middle of the work. Nobody wants a review then.
     if payload["source"] != "compact"
-        && let Some(line) = what_comes_back(&repo)
+        && let Some(line) = what_is_waiting(&repo)
     {
         answer["systemMessage"] = line.into(); // the user sees this, and the model does not
     }
-    if let Some(lessons) = lessons::at_start(&repo, git) {
+    let notes = [lessons::at_start(&repo, git), silent::at_start(&repo, git)];
+    let notes: Vec<String> = notes.into_iter().flatten().collect();
+    if !notes.is_empty() {
         answer["hookSpecificOutput"] =
-            json!({"hookEventName": "SessionStart", "additionalContext": lessons});
+            json!({"hookEventName": "SessionStart", "additionalContext": notes.join("\n\n")});
     }
     if answer == json!({}) { None } else { Some(answer) }
 }
 
-/// How much comes back for a review today. Once a day is enough.
-fn what_comes_back(repo: &Repository) -> Option<String> {
+/// How much comes back for a review today, and how much fails without anybody noticing. Once a day
+/// is enough.
+fn what_is_waiting(repo: &Repository) -> Option<String> {
+    let mut lines = Vec::new();
     let due = debt::due_today(&repo.root);
-    if due == 0 {
+    if due > 0 {
+        let due = debt::things(due);
+        lines.push(format!(
+            "{due} to review in this repository. Say \"review my understanding debt\"."
+        ));
+    }
+    let open = silent::count_open(&repo.root);
+    if open > 0 {
+        lines.push(format!(
+            "Silent failures still open in this repository: {open}. Say \"fix the silent failures\"."
+        ));
+    }
+    if lines.is_empty() {
         return None;
     }
     let today = today().to_string();
@@ -229,10 +246,7 @@ fn what_comes_back(repo: &Repository) -> Option<String> {
         return None;
     }
     files::write(&repo.told, today.as_bytes()).ok()?;
-    Some(format!(
-        "own-your-code: {} to review in this repository. Say \"review my understanding debt\".",
-        debt::things(due)
-    ))
+    Some(format!("own-your-code: {}", lines.join(" ")))
 }
 
 fn before_agent_command(payload: &Value, git: &Git) -> Option<Pause> {
@@ -246,12 +260,13 @@ fn before_agent_command(payload: &Value, git: &Git) -> Option<Pause> {
     let repo = Repository::at(&commit.folder, git)?;
     let (mode, risks) = check(&repo, &commit, git)?;
 
+    // From another folder, pass -C so the command works in sh, PowerShell and cmd.exe alike.
+    let is_there = Repository::at(&folder, git).is_some_and(|other| other.root == repo.root);
+    let at = if is_there { String::new() } else { format!(" -C {}", quote_path(&repo.root)) };
+    let program = format!("{}{at}", program_for(payload));
+
     let step = if commit.pushed.is_empty() { "commit" } else { "push" };
     let (reason, task) = if mode == Mode::Strict {
-        // From another folder, pass -C so the command works in sh, PowerShell and cmd.exe alike.
-        let is_there = Repository::at(&folder, git).is_some_and(|other| other.root == repo.root);
-        let program = program_for(payload);
-        let at = if is_there { String::new() } else { format!(" -C {}", quote_path(&repo.root)) };
         (
             format!(
                 "this {step} stays paused, because it contains high-risk code that nobody has \
@@ -262,9 +277,9 @@ fn before_agent_command(payload: &Value, git: &Git) -> Option<Pause> {
                  explain-back skill (\"quick\" if they are short on time), or {step} without \
                  explaining it, and why? Do not decide for them.\n\
                  When they have explained these parts, now or earlier in this conversation, run:\n\
-                 {program}{at} explained\n\
+                 {program} explained\n\
                  When they want to {step} without explaining, run this with their reason:\n\
-                 {program}{at} skip \"their reason\"\n\
+                 {program} skip \"their reason\"\n\
                  Then {step} again. Use these commands only after the user has answered, never on \
                  your own initiative. If nobody is there to answer, leave the {step} undone and \
                  list these places in your summary."
@@ -282,9 +297,15 @@ fn before_agent_command(payload: &Value, git: &Git) -> Option<Pause> {
             ),
         )
     };
-    let lessons = lessons::about(&risks.files(), &repo, git);
-    let reason = format!("own-your-code: {reason}:\n{}{lessons}", list(&risks.places));
+    let notes = notes_about(&risks, &program, &repo, git);
+    let reason = format!("own-your-code: {reason}:\n{}{notes}", list(&risks.places));
     Some(Pause { message: format!("{reason}\n{task}"), reason })
+}
+
+/// What the notes of the user say about the files of a commit that has to wait.
+fn notes_about(risks: &Risks, program: &str, repo: &Repository, git: &Git) -> String {
+    let files = risks.files();
+    lessons::about(&files, repo, git) + &silent::about(&files, program, repo, git)
 }
 
 fn program_for(payload: &Value) -> &'static str {
@@ -312,12 +333,12 @@ fn before_git_commit(git: &Git) -> Option<Pause> {
     let commit = Commit { folder: repo.root.clone(), ..Commit::default() };
     let (mode, risks) = check(&repo, &commit, git)?;
 
+    let program = match env::current_exe() {
+        // The pre-commit framework has its own copy of this program, maybe the only one.
+        Ok(running) if !program().exists() => short(&running).replace('\\', "/"),
+        _ => PROGRAM.to_string(),
+    };
     let task = if mode == Mode::Strict {
-        let program = match env::current_exe() {
-            // The pre-commit framework has its own copy of this program, maybe the only one.
-            Ok(running) if !program().exists() => short(&running).replace('\\', "/"),
-            _ => PROGRAM.to_string(),
-        };
         format!(
             "Then run one of these, and commit again:\n\
              {program} explained\n\
@@ -326,8 +347,8 @@ fn before_git_commit(git: &Git) -> Option<Pause> {
     } else {
         "To commit as is, run the same command again.".to_string()
     };
-    let (places, lessons) = (list(&risks.places), lessons::about(&risks.files(), &repo, git));
-    let reason = format!("own-your-code: this commit contains high-risk code:\n{places}{lessons}");
+    let (places, notes) = (list(&risks.places), notes_about(&risks, &program, &repo, git));
+    let reason = format!("own-your-code: this commit contains high-risk code:\n{places}{notes}");
     let questions = questions(risks.labels());
     let message = format!(
         "{reason}\nAsk yourself:\n{questions}\n\

@@ -37,12 +37,13 @@ CASES = {
     "skip": ([COMMIT, f'{US} skip "hotfix, później"', COMMIT], 1, True),
     # Here the risky commit is there already, from a merged branch, and has to arrive on a server.
     "push": (["git push", "git push"], 1, True),
-    # What went wrong before comes back at the pause, and in Claude Code also when a session starts.
-    "lesson": ([COMMIT], 1, False),
+    # What went wrong before, and what still goes wrong silently, comes back at the pause, and in Claude
+    # Code also when a session starts.
+    "notes": ([COMMIT], 1, False),
     # Somebody deleted the program, but the hook is still there. It must not block anything.
     "deleted": ([COMMIT], 0, True),
 }
-AVOID = "count the rows first"
+NOTES = {"lesson": "count the rows first", "silent failure": "users without a login are deleted"}
 SHELL_TOOLS = ["bash", "powershell", "Bash", "PowerShell", "shell_command", "exec_command", "run_shell_command"]
 
 
@@ -262,9 +263,12 @@ def check(agent, case, address):
             return f"install failed:\n{installed.stdout}{installed.stderr}"
         if case == "deleted":
             shutil.rmtree(home / ".own-your-code/bin")
-        if case == "lesson":
-            run([PROGRAM, "lesson", "a job deleted all users", "--at", "job.py", "--solution", "a WHERE",
-                 "--avoid", AVOID], repo, env).check_returncode()
+        if case == "notes":
+            for note in (["lesson", "a job deleted all users", "--at", "job.py", "--solution", "a WHERE",
+                          "--avoid", NOTES["lesson"]],
+                         ["silent-failures", NOTES["silent failure"], "--at", "job.py", "--seen", "a green job",
+                          "--really", "they cannot log in again", "--fix", "a WHERE"]):
+                run([PROGRAM, *note], repo, env).check_returncode()
 
         result = run(command, repo, env)
         problems = []
@@ -277,11 +281,12 @@ def check(agent, case, address):
             debt = repo / ".understanding/debt.md"
             if not debt.exists() or "hotfix, później" not in debt.read_text("utf-8"):
                 problems.append("the reason is not in debt.md")
-        if case == "lesson":
-            if AVOID not in "".join(FakeModel.heard):
-                problems.append("the pause does not show the lesson")
-            if agent == "claude" and not any(AVOID in text and "job.py:1" not in text for text in FakeModel.asked):
-                problems.append("the session does not start with the lesson")
+        if case == "notes":
+            for kind, words in NOTES.items():
+                if words not in "".join(FakeModel.heard):
+                    problems.append(f"the pause does not show the {kind}")
+                if agent == "claude" and not any(words in text and "job.py:1" not in text for text in FakeModel.asked):
+                    problems.append(f"the session does not start with the {kind}")
         if problems:
             heard = "\n".join(FakeModel.heard)
             return f"{', '.join(problems)}\nthe model heard:\n{heard}\n{result.stdout[-3000:]}\n{result.stderr[-3000:]}"
