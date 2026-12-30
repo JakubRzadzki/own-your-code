@@ -198,7 +198,11 @@ Download the program by hand from the [latest release](https://github.com/JakubR
 | Linux, x86-64 | `own-your-code-x86_64-unknown-linux-musl.tar.gz` |
 | Linux, ARM | `own-your-code-aarch64-unknown-linux-musl.tar.gz` |
 
-The programs are not signed, so Windows or macOS may warn you about a downloaded file. `SHA256SUMS` in the release has their checksums.
+The programs are not signed, so Windows or macOS may warn you about a downloaded file. `SHA256SUMS` in the release has their checksums. With the [GitHub CLI](https://cli.github.com) you can check that a file was built from this repository by its [release workflow](.github/workflows/release.yml), and not by somebody on their computer:
+
+```bash
+gh attestation verify own-your-code-x86_64-unknown-linux-musl.tar.gz --repo JakubRzadzki/own-your-code
+```
 
 Skills only, without the program and the reminder:
 
