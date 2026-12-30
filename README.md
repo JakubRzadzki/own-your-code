@@ -299,6 +299,8 @@ The settings count once they are committed. Otherwise an agent could switch the 
 
 ## Work on it
 
+Every line that the reminder misses, or reports for no reason, makes the next version better. [CONTRIBUTING.md](CONTRIBUTING.md) says how to add a pattern.
+
 You need Rust 1.88, Python 3.11 and Git, or anything newer. The Python tests describe what the program has to do and run the real thing, always with a temporary home directory.
 
 ```bash
