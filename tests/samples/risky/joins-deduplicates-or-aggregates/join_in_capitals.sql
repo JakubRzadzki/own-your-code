@@ -1,0 +1,1 @@
+JOIN devices d

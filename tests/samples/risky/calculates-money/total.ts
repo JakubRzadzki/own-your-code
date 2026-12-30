@@ -1,0 +1,1 @@
+const totalPrice = quantity * unitPrice;

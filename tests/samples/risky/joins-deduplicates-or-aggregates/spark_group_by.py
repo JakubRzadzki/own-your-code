@@ -1,0 +1,1 @@
+events.groupBy("day").count()
