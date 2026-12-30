@@ -11,8 +11,12 @@ use crate::config::Mode;
 pub const SETTINGS: &str = ".own-your-code.json";
 
 /// Files that are never risky. A project can add its own with "ignore".
-const IGNORED: &str = "*.md *.txt *.rst *.lock *-lock.* *.svg *.csv *.snap *.min.* \
-    test/* tests/* */test/* */tests/* test_* */test_* *.test.* *.spec.*";
+const IGNORED: &str = "*.md *.txt *.rst *.lock *-lock.* *.sum *.svg *.csv *.snap *.min.* *.po *.pot \
+    test/* tests/* */test/* */tests/* __tests__/* */__tests__/* test_* */test_* tests.py \
+    */tests.py conftest.py */conftest.py *_test.go *_test.py *_test.rb *_spec.rb *.test.* *.spec.*";
+
+/// Classes with tests. Here, upper and lower case count on Windows too: Latest.java is no test.
+const TEST_CLASSES: &str = r"(Test|Tests|IT)\.(java|kt|cs|php)$";
 
 // `#` starts a comment in Python/shell/YAML, unless it is a Rust attribute (`#[tool]`, `#![...]`).
 // Triple quotes are not here: one line cannot tell a docstring from SQL (see docstring.rs).
@@ -209,6 +213,7 @@ impl Rules {
             })
             .collect();
         let mut ignored = paths(IGNORED);
+        ignored.push(pattern(TEST_CLASSES));
         ignored.extend(from_project("ignore"));
         Rules {
             high: from_project("high"),
