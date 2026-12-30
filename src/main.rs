@@ -10,6 +10,7 @@ mod install;
 mod json_file;
 mod look;
 mod menu;
+mod packages;
 mod reminder;
 mod risk;
 mod steps;

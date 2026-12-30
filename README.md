@@ -65,7 +65,7 @@ agent   1. Wrong. dedupe() only cleans the input. The append writes the same day
 
 Name a skill in the conversation, or type `/own-your-code:explain-back` in Claude Code.
 
-There is also a **commit reminder**. When an agent is about to commit code that writes data, joins tables, handles money, access or secrets, or that weakens a test, the commit is paused and the agent asks whether you want to go through it first.
+There is also a **commit reminder**. When an agent is about to commit code that writes data, joins tables, handles money, access or secrets, weakens a test or adds a package, the commit is paused and the agent asks whether you want to go through it first.
 
 | Mode | What happens to a risky commit |
 |---|---|

@@ -18,6 +18,7 @@ use crate::command::{Commit, path_from};
 use crate::config::{Config, Mode, short};
 use crate::docstring::{docstring_lines, is_python};
 use crate::files::{self, hash};
+use crate::packages::{is_list, new_packages, packages};
 use crate::risk::{Rules, SETTINGS, TestLine, validate_settings};
 use crate::say;
 
@@ -514,8 +515,14 @@ fn find_risky_lines(
     let mut known = HashSet::new();
     let lines = changed_lines(repo, commit, git)?;
     let weaker = weaker_tests(&lines, rules, &merged);
+    let (added, packages) = compare_packages(&lines, rules, &merged, repo, git);
     let mut lines = lines.into_iter().peekable();
     while let Some(mut line) = lines.next() {
+        // The name of a package says nothing: a new version of passport-oauth2 handles no access.
+        let is_package = line.source().is_some_and(|file| packages.contains(&(file, line.number)));
+        if is_package && !rules.is_wanted(&line.path, &line.text) {
+            continue;
+        }
         let mut label = rules.risk_of(&line.path, &line.text);
         if let (None, Some(next)) = (&label, lines.peek())
             && line.is_followed_by(next)
@@ -547,6 +554,7 @@ fn find_risky_lines(
         line.path == SETTINGS || (net > 0 && line.is_added) || (net < 0 && !line.is_added)
     });
     risky.extend(weaker.map(|line| (line, "weakens a test".to_string())));
+    risky.extend(added.into_iter().map(|line| (line, "adds a package".to_string())));
     Some(risky)
 }
 
@@ -596,8 +604,62 @@ fn weaker_tests(lines: &[Line], rules: &Rules, merged: &HashSet<(&str, &str)>) -
         number: first.number,
         text: text.collect::<Vec<_>>().join("\n"),
         is_added: first.is_added,
-        source: first.source.clone(),
+        file: first.file.clone(),
     })
+}
+
+/// Finds the packages that this commit adds to its lists, and every line that has a package on it,
+/// also the old ones. The changed lines alone do not show in which part of a list they are, so this
+/// needs the whole files.
+fn compare_packages(
+    lines: &[Line],
+    rules: &Rules,
+    merged: &HashSet<(&str, &str)>,
+    repo: &Repository,
+    git: &Git,
+) -> (Vec<Line>, HashSet<(Rc<Source>, usize)>) {
+    let files = lines.chunk_by(|line, next| line.path == next.path).map(|lines| &lines[0]);
+    let lists: Vec<&Line> =
+        files.filter(|line| is_list(&line.path) && !rules.ignores(&line.path)).collect();
+    let sources = lists.iter().flat_map(|line| [&line.file.old, &line.file.new]);
+    let contents = read_sources(&sources.flatten().cloned().collect(), repo, git);
+
+    let read = |source: &Option<Rc<Source>>| match source {
+        Some(source) => contents.get(source).map(|content| String::from_utf8_lossy(content)),
+        None => Some("".into()),
+    };
+    // A list can also move to another file, so a package is new only if no list had it before.
+    let mut known = Vec::new();
+    let mut listed = Vec::new();
+    let mut on_lines = HashSet::new();
+    for list in lists {
+        // If one of them cannot be read in time, nobody can tell what is new.
+        let (Some(old), Some(new)) = (read(&list.file.old), read(&list.file.new)) else { continue };
+        let (before, after) = (packages(&list.path, &old), packages(&list.path, &new));
+        for (source, packages) in [(&list.file.old, &before), (&list.file.new, &after)] {
+            let Some(source) = source else { continue };
+            on_lines.extend(packages.iter().map(|package| (source.clone(), package.line)));
+        }
+        known.extend(before);
+        listed.push((list, new, after));
+    }
+    let mut added = Vec::new();
+    for (list, content, packages) in &listed {
+        for package in new_packages(&known, packages) {
+            let text = content.lines().nth(package.line - 1).unwrap_or_default();
+            if !merged.contains(&(list.path.as_str(), text.trim_end())) {
+                added.push(Line {
+                    path: list.path.clone(),
+                    number: package.line,
+                    // Without the version, because that can still change after it was explained.
+                    text: package.name.clone(),
+                    is_added: true,
+                    file: list.file.clone(),
+                });
+            }
+        }
+    }
+    (added, on_lines)
 }
 
 /// Leaves out the lines inside of Python docstrings. The diff shows only the changed lines, so this
@@ -608,11 +670,13 @@ fn without_docstrings(
     rules: &Rules,
     git: &Git,
 ) -> Vec<(Line, String)> {
-    let can_skip = |line: &Line| is_python(&line.source.path) && !rules.is_high(&line.path);
+    let can_skip = |line: &Line| {
+        line.source().is_some_and(|source| is_python(&source.path)) && !rules.is_high(&line.path)
+    };
     let sources: HashSet<Rc<Source>> = risky
         .iter()
         .filter(|(line, _)| can_skip(line))
-        .map(|(line, _)| line.source.clone())
+        .filter_map(|(line, _)| line.source())
         .collect();
     if sources.is_empty() {
         return risky;
@@ -621,7 +685,8 @@ fn without_docstrings(
     let docstrings: HashMap<_, _> =
         contents.iter().map(|(source, content)| (source, docstring_lines(content))).collect();
     risky.retain(|(line, _)| {
-        let lines = docstrings.get(&line.source).filter(|_| can_skip(line));
+        let source = line.source().filter(|_| can_skip(line));
+        let lines = source.and_then(|source| docstrings.get(&source));
         // The text can differ if the file has changed since, or if git converts it.
         let text = line.text.lines().next().unwrap_or_default();
         lines.and_then(|lines| lines.get(&line.number)) != Some(&text.trim_end())
@@ -743,10 +808,21 @@ struct Line {
     /// If the line is risky only together with the next one, both of them.
     text: String,
     is_added: bool,
-    source: Rc<Source>,
+    file: Rc<Versions>,
+}
+
+/// Both versions of a changed file. A new file has no old one, and a deleted file has no new one.
+struct Versions {
+    old: Option<Rc<Source>>,
+    new: Option<Rc<Source>>,
 }
 
 impl Line {
+    /// The version of the file that has this line.
+    fn source(&self) -> Option<Rc<Source>> {
+        if self.is_added { self.file.new.clone() } else { self.file.old.clone() }
+    }
+
     fn is_followed_by(&self, next: &Line) -> bool {
         (&self.path, self.is_added, self.number + 1) == (&next.path, next.is_added, next.number)
     }
@@ -790,11 +866,12 @@ fn new_files(repo: &Repository, commit: &Commit, git: &Git) -> Option<Vec<Line>>
     let names = git.run(&commit.folder, question, &commit.added)?;
     for name in names.split('\0') {
         let Some(content) = read_code(&repo.root.join(name)) else { continue };
-        let source = Rc::new(Source { version: Version::Disk, path: name.to_string() });
+        let source = Source { version: Version::Disk, path: name.to_string() };
+        let file = Rc::new(Versions { old: None, new: Some(Rc::new(source)) });
         for (index, text) in String::from_utf8_lossy(&content).lines().enumerate() {
             let (path, text) = (name.to_string(), text.to_string());
-            let source = source.clone();
-            lines.push(Line { path, number: index + 1, text, is_added: true, source });
+            let file = file.clone();
+            lines.push(Line { path, number: index + 1, text, is_added: true, file });
         }
     }
     Some(lines)
@@ -814,8 +891,8 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
     // "-p" compares the disk with the index, "--cached" the index with HEAD.
     let old_version = if since == "-p" { Version::Index } else { Version::Head };
     let new_version = if since == "--cached" { Version::Index } else { Version::Disk };
-    let mut old_source = Rc::new(Source { version: old_version, path: String::new() });
-    let mut new_source = Rc::new(Source { version: new_version, path: String::new() });
+    let mut old_source = None;
+    let mut file = Rc::new(Versions { old: None, new: None });
     let mut old_number = 0;
     let mut new_number = 0;
     // Outside of a hunk, "--- a/x.sql" is a file name. Inside, it is the removed line "-- a/x.sql".
@@ -882,9 +959,8 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
         } else if in_hunk && line.starts_with(['+', '-']) {
             let is_added = line.starts_with('+');
             let number = if is_added { new_number } else { old_number };
-            let source = if is_added { &new_source } else { &old_source }.clone();
             let text = line[1..].to_string();
-            lines.push(Line { path: path.clone(), number, text, is_added, source });
+            lines.push(Line { path: path.clone(), number, text, is_added, file: file.clone() });
             if is_added {
                 new_number += 1;
             } else {
@@ -894,14 +970,15 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
             // Names with strange characters are in quotes, and after a space comes a tab. A deleted
             // file has /dev/null as its new name and keeps the old one here.
             let name = line[4..].trim_end_matches('\t').trim_matches('"');
-            if let Some(name) = name.strip_prefix("a/").or(name.strip_prefix("b/")) {
+            let name = name.strip_prefix("a/").or(name.strip_prefix("b/"));
+            if let Some(name) = name {
                 path = name.to_string();
-                let (source, version) = if line.starts_with('-') {
-                    (&mut old_source, old_version)
-                } else {
-                    (&mut new_source, new_version)
-                };
-                *source = Rc::new(Source { version, path: path.clone() });
+            }
+            let source = |version| Some(Rc::new(Source { version, path: name?.to_string() }));
+            if line.starts_with('-') {
+                old_source = source(old_version);
+            } else {
+                file = Rc::new(Versions { old: old_source.take(), new: source(new_version) });
             }
         }
     }
@@ -988,9 +1065,21 @@ pub fn check_cli(paths: &[PathBuf], staged: bool, dir: Option<&Path>) -> Result<
                 HashMap::new()
             };
             let content = String::from_utf8_lossy(&content);
+            let packages =
+                if rules.ignores(&display) { Vec::new() } else { packages(&display, &content) };
+            // The whole file counts as new here, and so does every package in it.
+            let added = new_packages(&[], &packages);
             let mut lines = content.lines().enumerate().peekable();
             while let Some((index, text)) = lines.next() {
-                if docstrings.contains_key(&(index + 1)) {
+                let number = index + 1;
+                if docstrings.contains_key(&number) {
+                    continue;
+                }
+                if added.iter().any(|package| package.line == number) {
+                    findings.push((format!("{display}:{number}"), "adds a package".to_string()));
+                }
+                let is_package = packages.iter().any(|package| package.line == number);
+                if is_package && !rules.is_wanted(&display, text) {
                     continue;
                 }
                 let label = rules.risk_of(&display, text).or_else(|| {
@@ -998,7 +1087,7 @@ pub fn check_cli(paths: &[PathBuf], staged: bool, dir: Option<&Path>) -> Result<
                     rules.risk_of_two(&display, &format!("{text}\n{next}"))
                 });
                 if let Some(label) = label {
-                    findings.push((format!("{display}:{}", index + 1), label.into_owned()));
+                    findings.push((format!("{display}:{number}"), label.into_owned()));
                 }
             }
         }

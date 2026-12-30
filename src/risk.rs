@@ -274,6 +274,16 @@ impl Rules {
         fits(&self.high, path)
     }
 
+    /// The project itself looks for this line. That is stronger than what we think about it.
+    pub fn is_wanted(&self, path: &str, text: &str) -> bool {
+        self.is_high(path) || self.custom.iter().any(|(_, line)| line.is_match(text))
+    }
+
+    /// The project does not want to hear about this file.
+    pub fn ignores(&self, path: &str) -> bool {
+        fits(&self.ignored, path)
+    }
+
     /// Nothing in this file is risky. A project that ignores "*.json" still hears about its settings.
     fn is_ignored(&self, path: &str) -> bool {
         let lists = [&self.ignored, &self.no_code, &self.tests];
@@ -312,7 +322,7 @@ impl Rules {
 
     /// A file with tests. No if the project ignores it.
     pub fn is_test(&self, path: &str) -> bool {
-        fits(&self.tests, path) && !fits(&self.no_code, path) && !fits(&self.ignored, path)
+        fits(&self.tests, path) && !fits(&self.no_code, path) && !self.ignores(path)
     }
 
     /// What this line of a test does. None if it is something else, like a comment.

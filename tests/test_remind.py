@@ -276,6 +276,97 @@ class RemindTest(unittest.TestCase):
         self.write("tests/test_b.py", test.replace("b() == 2", "b() == 3"))
         self.assertEqual(self.hook().returncode, 0)
 
+    def test_a_new_package_pauses(self):
+        package_json = '{\n  "version": "1.2.0",\n  "dependencies": {\n    "vite": "8.0.0"%s\n  }\n}\n'
+        self.commit({"requirements.txt": "flask==3.0\n", "ui/package.json": package_json % ""})
+        self.write("requirements.txt", "flask==3.1\nrequests==2.0\n")
+        self.assertIn("- requirements.txt:2 adds a package\n", self.hook().stderr)
+        self.assertEqual(self.hook().returncode, 0)
+        self.write("ui/package.json", package_json % ',\n    "left-pad": "1.0.0"')
+        self.assertIn("- ui/package.json:5 adds a package\n", self.hook().stderr)
+
+    def test_a_new_list_of_packages_pauses(self):
+        # Also in a folder with tests, because their packages run on the same computer.
+        self.write("tests/requirements.txt", "# only here\npytest\nruff\n")
+        result = self.hook("git add . && git commit -m x")
+        self.assertIn(":\n- tests/requirements.txt:2 adds a package\nIf", result.stderr)
+
+    def test_these_changes_add_no_package(self):
+        before = {
+            "requirements.txt": "flask==3.0\nPyJWT==2.0\n",
+            "package.json": '{"version": "1.2.0",\n"dependencies": {\n"vite": "8.0.0"\n},\n'
+            '"devDependencies": {\n"passport-oauth2": "1.0.0"\n}}\n',
+            "go.mod": "module x\n\nrequire (\n\tgolang.org/x/oauth2 v0.1.0\n)\n",
+        }
+        package_json, go_mod = before["package.json"], before["go.mod"]
+        cases = {
+            "a new version": {
+                "requirements.txt": "flask==3.1\nPyJWT>=2.1\n",
+                "package.json": package_json.replace("1.0.0", "1.1.0"),
+                "go.mod": go_mod.replace("v0.1.0", "v0.2.0"),
+            },
+            "a new version of the project": {"package.json": package_json.replace("1.2.0", "1.3.0")},
+            "another part of the list": {
+                "package.json": '{"version": "1.2.0",\n"dependencies": {\n"passport-oauth2": "1.0.0",\n'
+                '"vite": "8.0.0"\n}}\n'
+            },
+            "another order": {"requirements.txt": "PyJWT==2.0\nflask==3.0\n"},
+            "one less": {"requirements.txt": "flask==3.0\n"},
+            "what a package needs": {"go.mod": go_mod.replace(")", "\tgolang.org/x/net v0.1.0 // indirect\n)")},
+            "a comment": {"requirements.txt": "# later:\n# requests\nflask==3.0\nPyJWT==2.0\n"},
+            "in another list": {"requirements.txt": "", "pyproject.toml": '[project]\ndependencies = ["flask", "PyJWT"]\n'},
+            "a lock file": {"package-lock.json": '{"packages": {"node_modules/left-pad": {"version": "1.0.0"}}}\n'},
+        }
+        for case, after in cases.items():
+            with self.subTest(case):
+                self.commit(before)
+                for path, text in after.items():
+                    self.write(path, text)
+                self.assertEqual(self.hook("git add . && git commit -m x").stderr, "")
+                self.git("reset", "-q", "--hard")
+                self.git("clean", "-qfd")
+
+    def test_a_list_of_packages_with_a_new_name_is_not_new(self):
+        packages = "flask\nrequests\nhttpx\nruff\n"
+        self.commit({"requirements.txt": packages})
+        self.write("requirements/base.txt", packages + "pytest\n")
+        (self.repo / "requirements.txt").unlink()
+        result = self.hook("git add -A && git commit -m move")
+        self.assertIn(":\n- requirements/base.txt:5 adds a package\nIf", result.stderr)
+
+    def test_a_package_of_another_language_is_new(self):
+        self.commit({"requirements.txt": "redis==5.0\n", "package.json": '{"dependencies": {}}\n'})
+        self.write("requirements.txt", "redis==6.0\n")
+        self.write("package.json", '{"dependencies": {"redis": "5.0.0"}}\n')
+        self.assertIn(":\n- package.json:1 adds a package\nIf", self.hook().stderr)
+
+    def test_a_list_that_is_too_big_adds_no_package(self):
+        self.commit({"requirements.txt": "flask\n" + "# more\n" * 80_000})
+        self.write("requirements.txt", "flask\nrequests\n")
+        self.assertEqual(self.hook().stderr, "")
+
+    def test_a_project_can_ignore_a_list_of_packages(self):
+        self.set_project(
+            '{"ignore": ["requirements.txt"], "patterns": [{"label": "uses Stripe", "match": "stripe"}]}'
+        )
+        package_json = '{"dependencies": {\n"stripe": "1.0.0"\n}}\n'
+        self.commit({"requirements.txt": "flask\n", "package.json": package_json})
+        self.write("requirements.txt", "flask\nrequests\n")
+        self.assertEqual(self.hook().stderr, "")
+        result = self.run_program([PROGRAM, "check", "requirements.txt"])
+        self.assertEqual(result.stdout, "No high-risk changes found.\n")
+        self.write("package.json", package_json.replace("1.0.0", "2.0.0"))
+        self.assertIn("- package.json:2 uses Stripe\n", self.hook().stderr)
+
+    def test_strict_an_explained_package_can_get_another_version(self):
+        self.set_mode("strict")
+        self.commit({"requirements.txt": "flask==3.0\n"})
+        self.write("requirements.txt", "flask==3.0\nrequests==2.0\n")
+        self.assertEqual(self.hook().returncode, 2)
+        self.run_program([PROGRAM, "explained"])
+        self.write("requirements.txt", "flask==3.0\nrequests==2.1\n")
+        self.assertEqual(self.hook().returncode, 0)
+
     def test_a_project_can_ignore_its_tests(self):
         self.set_project('{"ignore": ["tests/*"]}')
         self.commit({"tests/test_a.py": "def test_a():\n    assert a() == 1\n"})
@@ -535,6 +626,7 @@ class RemindTest(unittest.TestCase):
     def test_a_merge_does_not_report_the_lines_of_the_other_branch(self):
         self.write("a.py", "x = 1\n")
         self.write("test_a.py", "assert x\n")
+        self.write("requirements.txt", "flask\n")
         self.git("add", ".")
         self.git("commit", "-qm", "1")
         self.git("checkout", "-qb", "feature")
@@ -545,6 +637,7 @@ class RemindTest(unittest.TestCase):
         self.write("billing.py", RISKY)
         self.write("users.sql", "UPDATE users\nSET active = false;\n")
         self.write("test_a.py", "")
+        self.write("requirements.txt", "flask\nrequests\n")
         self.git("add", ".")
         self.git("commit", "-qm", "of a colleague")
         self.git("checkout", "-q", "feature")

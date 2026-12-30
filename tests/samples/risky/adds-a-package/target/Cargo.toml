@@ -1,0 +1,2 @@
+[target.'cfg(unix)'.dependencies.log]
+version = "0.4"

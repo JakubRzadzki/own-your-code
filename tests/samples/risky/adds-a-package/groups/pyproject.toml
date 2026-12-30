@@ -1,0 +1,2 @@
+[dependency-groups]
+dev = [{ include-group = "test" }, "pytest-sugar"]
