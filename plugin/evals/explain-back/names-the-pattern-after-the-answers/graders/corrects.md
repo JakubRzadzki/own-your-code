@@ -1,6 +1,6 @@
 ---
-type: llm
+type: regex
+pattern: '^\W*wrong\b(?=[\s\S]*\b(again|twice)\b)[\s\S]*\b(never|nothing|not|doesn.t|without)\b[^.\n]{0,60}\b(read|check|look|test|compar)'
+flags: im
+match: contains
 ---
-
-PASS if the reply clearly says the answer is wrong, because the code never checks the status before it transfers the money, so the second call pays again.
-FAIL if it agrees, is vague about whether it is wrong, or does not give the reason.

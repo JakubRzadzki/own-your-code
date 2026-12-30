@@ -62,7 +62,7 @@ For when they want to know how production code fails, or ask what to learn next.
 
 1. Run `~/.own-your-code/bin/own-your-code learn`. The kinds of risk that they missed most come first. Take the first one, or the one they name, and read its part: `~/.own-your-code/bin/own-your-code learn money`. Without this program, read `../explain-back/failures.md`.
 2. Look for a place in this repository where one of these failures can happen, because their own code teaches more than an example. If there is none, write an example of about ten lines.
-3. Show that code and ask about one concrete situation with real values. Do not name the failure, the pattern or the kind of risk. **Then stop and wait for the answer.**
+3. Show that code and ask one question about it: a concrete situation with real values, and what happens then. No second situation, and nothing about a fix yet, because that would give the answer away. Do not name the failure, the pattern or the kind of risk either. **Then stop and wait for the answer.**
 4. Check the answer against the code: **correct**, **partly** or **wrong**. Then name the failure and the pattern that prevents it, with its link, and tell in two sentences what really happened to somebody.
 5. Ask how they would test it, and compare that with the test in the list.
 
