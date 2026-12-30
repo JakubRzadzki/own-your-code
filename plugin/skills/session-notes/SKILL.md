@@ -26,7 +26,7 @@ Each note has four parts:
 
 | Part | Good | Useless |
 |---|---|---|
-| What went wrong: the cause and its effect | a retry paid the user twice | fixed a bug in refunds |
+| What went wrong: what sets it off, and what it does then | the queue can deliver a message twice, and each one paid the user | fixed a bug in refunds |
 | Where: one file and its function, nothing else | `refunds.py refund()` | the backend |
 | Solution: what fixed it | every refund has an idempotency key | changed the code |
 | Avoid: something to do or to check | run every test that moves money twice | be more careful |
@@ -36,7 +36,7 @@ The program looks for the file in "Where" when a commit is risky, so give its pa
 Say what the code really did, and mark what you only assume with "probably". If it is not solved yet, write "open" and what you know as the solution. If the part about this kind of risk in `../explain-back/failures.md` has the pattern that prevents it, use its name.
 
 ```bash
-~/.own-your-code/bin/own-your-code lesson "a retry paid the user twice" --at "refunds.py refund()" --solution "every refund has an idempotency key" --avoid "run every test that moves money twice"
+~/.own-your-code/bin/own-your-code lesson "the queue can deliver a message twice, and each one paid the user" --at "refunds.py refund()" --solution "every refund has an idempotency key" --avoid "run every test that moves money twice"
 ```
 
 If this program is not installed, add the same to the end of `.understanding/lessons.md` in the root of the repository:
@@ -44,7 +44,7 @@ If this program is not installed, add the same to the end of `.understanding/les
 ```markdown
 # Lessons
 
-## 2026-12-30 a retry paid the user twice
+## 2026-12-30 the queue can deliver a message twice, and each one paid the user
 
 - Where: `refunds.py refund()`
 - Solution: every refund has an idempotency key
