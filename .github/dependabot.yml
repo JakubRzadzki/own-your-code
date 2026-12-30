@@ -1,0 +1,12 @@
+# The workflows name every action by the ID of a commit. A tag like v6 can be moved to other code by
+# whoever takes over that action, and an ID cannot. Dependabot keeps them up to date, with one pull
+# request a month.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
