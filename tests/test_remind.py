@@ -64,6 +64,12 @@ class RemindTest(unittest.TestCase):
         file.parent.mkdir(exist_ok=True)
         file.write_text(json.dumps({"mode": mode}), "utf-8")
 
+    def set_project(self, settings):
+        """The settings of the project. They count only once they are committed."""
+        self.write(".own-your-code.json", settings)
+        self.git("add", ".own-your-code.json")
+        self.git("commit", "-qm", "settings")
+
     def test_pauses_once_and_then_lets_the_commit_through(self):
         self.write("job.py", 'df.write.mode("append").saveAsTable("costs")\n')
         first = self.hook()
@@ -91,7 +97,6 @@ class RemindTest(unittest.TestCase):
         self.write("README.md", "DELETE FROM users\n")
         self.write("tests/test_db.py", 'db.execute("DELETE FROM users")\n')
         self.write("notes.py", "# DELETE FROM users\n")
-        self.write(".own-your-code.json", '{"notes": "Amounts are in cents."}\n')
         self.assertEqual(self.hook().returncode, 0)
 
     def test_ignores_a_python_docstring(self):
@@ -150,8 +155,8 @@ class RemindTest(unittest.TestCase):
         self.assertIn("job.py:2 writes or deletes data", self.hook().stderr)
 
     def test_reports_docstrings_of_files_marked_as_high_risk(self):
+        self.set_project('{"high": ["game/*"]}')
         self.write("game/score.py", '"""Score."""\n')
-        self.write(".own-your-code.json", '{"high": ["game/*"]}')
         self.assertIn("game/score.py:1 marked as high risk", self.hook().stderr)
 
     def test_ignores_docstrings_in_many_staged_and_renamed_files(self):
@@ -218,16 +223,16 @@ class RemindTest(unittest.TestCase):
         self.assertEqual(self.hook(command, cwd=outside).returncode, 2)
 
     def test_project_settings(self):
+        self.set_project('{"high": ["game/*"], "ignore": ["legacy/*"]}')
         self.write("game/score.py", "score = 1\n")
         self.write("legacy/old.py", 'db.execute("DELETE FROM a")\n')
-        self.write(".own-your-code.json", '{"high": ["game/*"], "ignore": ["legacy/*"]}')
         result = self.hook()
         self.assertIn("game/score.py:1 marked as high risk in this project", result.stderr)
         self.assertNotIn("legacy", result.stderr)
 
     def test_a_project_can_turn_it_off(self):
+        self.set_project('{"mode": "quiet"}')
         self.write("job.py", RISKY)
-        self.write(".own-your-code.json", '{"mode": "quiet"}')
         self.assertEqual(self.hook().returncode, 0)
 
     def test_understands_payloads_of_other_agents(self):
@@ -246,8 +251,8 @@ class RemindTest(unittest.TestCase):
         self.assertEqual(self.hook(payload=payload).returncode, 0)
 
     def test_never_blocks_when_something_is_broken(self):
+        self.set_project("{not json")
         self.write("job.py", 'db.execute("DELETE FROM a")\n')
-        self.write(".own-your-code.json", "{not json")
         self.assertEqual(self.hook().returncode, 0)
         self.assertEqual(self.hook(cwd="/does/not/exist").returncode, 0)
         self.assertEqual(self.run_program(REMIND, input="not json").returncode, 0)
@@ -539,8 +544,8 @@ class RemindTest(unittest.TestCase):
         self.assertEqual(self.cursor(COMMIT), {})
 
     def test_cursor_gets_an_empty_answer_after_an_error(self):
+        self.set_project("{not json")
         self.write("job.py", RISKY)
-        self.write(".own-your-code.json", "{not json")
         self.assertEqual(self.cursor(COMMIT), {})
 
     def test_cursor_can_leave_the_folder_empty(self):
@@ -606,16 +611,65 @@ class RemindTest(unittest.TestCase):
         self.assertEqual(self.hook().returncode, 2)
 
     def test_the_mode_of_the_project_wins(self):
+        self.set_project('{"mode": "remind"}')
         self.write("job.py", RISKY)
         self.set_mode("quiet")
-        self.write(".own-your-code.json", '{"mode": "remind"}')
         self.assertEqual(self.hook().returncode, 2)
 
     def test_an_unknown_mode_in_the_project_does_not_count(self):
+        self.set_project('{"mode": "loud"}')
         self.write("job.py", RISKY)
         self.set_mode("quiet")
-        self.write(".own-your-code.json", '{"mode": "loud"}')
         self.assertEqual(self.hook().returncode, 0)
+
+    def test_an_empty_settings_file_changes_nothing(self):
+        for number, settings in enumerate(("", "\n")):
+            self.set_project(settings)
+            self.write("job.py", f'db.execute("DELETE FROM t{number}")\n')
+            self.assertEqual(self.hook().returncode, 2, repr(settings))
+
+    # An agent must not switch the reminder off on its way to a commit
+
+    def test_settings_do_not_count_before_they_are_committed(self):
+        self.set_mode("strict")
+        for number, settings in enumerate(('{"mode": "quiet"}', '{"ignore": ["*"]}', "{not json")):
+            self.write(".own-your-code.json", settings)
+            self.write("job.py", f'db.execute("DELETE FROM t{number}")\n')
+            for command in (COMMIT, "git add job.py && git commit -m x"):
+                self.assertIn("job.py:1", self.hook(command).stderr, settings)
+
+    def test_uncommitted_settings_do_not_replace_the_committed_ones(self):
+        self.set_project('{"mode": "strict", "high": ["game/*"]}')
+        self.write(".own-your-code.json", '{"mode": "quiet"}')
+        self.write("game/score.py", "score = 1\n")
+        for _ in range(2):
+            self.assertIn("game/score.py:1", self.hook("git add game && git commit -m x").stderr)
+
+    def test_a_commit_that_changes_the_settings_is_paused(self):
+        place = ".own-your-code.json:1 changes what own-your-code checks"
+        self.write(".own-your-code.json", '{"mode": "strict"}\n')
+        self.assertIn(place, self.hook().stderr, "new")
+        self.set_project('{"mode": "strict"}\n')
+        self.write(".own-your-code.json", '{"mode": "quiet"}\n')
+        self.assertIn(place, self.hook().stderr, "changed")
+        (self.repo / ".own-your-code.json").unlink()
+        self.assertIn(place, self.hook("git add -A && git commit -m x").stderr, "deleted")
+
+    def test_a_project_cannot_ignore_its_own_settings(self):
+        self.set_project('{"ignore": ["*.json"]}\n')
+        self.write(".own-your-code.json", '{"ignore": ["*.json"], "mode": "quiet"}\n')
+        self.write("package.json", '{"scripts": {"clean": "rm -rf dist"}}\n')
+        result = self.hook()
+        self.assertIn(".own-your-code.json:1", result.stderr)
+        self.assertNotIn("package.json", result.stderr)
+
+    def test_an_entry_that_moves_within_the_settings_is_reported(self):
+        # Anywhere else, a line that is removed here and added there has only moved.
+        self.set_project('{\n"high": [\n"pay/*",\n"a/*"\n],\n"ignore": [\n"b/*"\n]\n}\n')
+        self.write(
+            ".own-your-code.json", '{\n"high": [\n"a/*"\n],\n"ignore": [\n"pay/*",\n"b/*"\n]\n}\n'
+        )
+        self.assertIn("changes what own-your-code checks", self.hook().stderr)
 
     # Strict mode
 
@@ -788,9 +842,8 @@ class RemindTest(unittest.TestCase):
         self.assertEqual(self.hook("git add safe.ts && git commit -m x").returncode, 0)
 
     def test_custom_patterns_in_project_settings(self):
-        self.write(
-            ".own-your-code.json",
-            json.dumps({"patterns": [{"label": "touches ledger", "match": r"LedgerEntry\."}]}),
+        self.set_project(
+            json.dumps({"patterns": [{"label": "touches ledger", "match": r"LedgerEntry\."}]})
         )
         self.write("ledger.py", "LedgerEntry.post(1)\n")
         result = self.hook()

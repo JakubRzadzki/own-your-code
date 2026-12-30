@@ -422,10 +422,15 @@ class InstallTest(unittest.TestCase):
         self.assertIn("Mode: strict", self.run_program("status"))
 
     def test_status_shows_the_mode_of_the_repository(self):
-        (self.home / "app/.git").mkdir(parents=True)
-        self.write("app/.own-your-code.json", '{"mode": "strict"}')
-        output = self.run_program("status", cwd=self.home / "app")
-        self.assertIn("Mode in this repository: strict", output)
+        app = self.write("app/.own-your-code.json", '{"mode": "strict"}').parent
+        path = {"PATH": os.environ["PATH"]}  # with Git
+        name = ("-c", "user.name=Test", "-c", "user.email=test@example.com")
+        for command in (("init", "-q"), ("add", "."), (*name, "commit", "-qm", "settings")):
+            subprocess.run(["git", *command], cwd=app, env=self.env | path, check=True)
+        self.assertIn("Mode in this repository: strict", self.run_program("status", cwd=app, **path))
+        # The reminder does not follow this one either, as long as it is not committed.
+        self.write("app/.own-your-code.json", '{"mode": "quiet"}')
+        self.assertIn("Mode in this repository: strict", self.run_program("status", cwd=app, **path))
 
     # Files of other programs
 

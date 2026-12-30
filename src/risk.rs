@@ -7,9 +7,12 @@ use serde_json::Value;
 
 use crate::config::Mode;
 
+/// The settings of a project, in its main folder.
+pub const SETTINGS: &str = ".own-your-code.json";
+
 /// Files that are never risky. A project can add its own with "ignore".
 const IGNORED: &str = "*.md *.txt *.rst *.lock *-lock.* *.svg *.csv *.snap *.min.* \
-    test/* tests/* */test/* */tests/* test_* */test_* *.test.* *.spec.* .own-your-code.json";
+    test/* tests/* */test/* */tests/* test_* */test_* *.test.* *.spec.*";
 
 // `#` starts a comment in Python/shell/YAML, unless it is a Rust attribute (`#[tool]`, `#![...]`).
 // Triple quotes are not here: one line cannot tell a docstring from SQL (see docstring.rs).
@@ -80,7 +83,8 @@ const RISKY_LINES: [(&str, &str); 6] = [
 ];
 
 /// Files where other lines count too: every line, or only those that match the last item.
-const RISKY_FILES: [(&str, &str, &str); 3] = [
+const RISKY_FILES: [(&str, &str, &str); 4] = [
+    ("changes what own-your-code checks", SETTINGS, ""),
     ("changes the database schema", "*migrations/* *migration/* *schema.prisma *schema.sql", ""),
     (
         "changes infrastructure",
@@ -155,7 +159,9 @@ impl Rules {
         if self.is_high(path) {
             return Some(Cow::Borrowed("marked as high risk in this project"));
         }
-        if path_is(&self.ignored) || self.comment.is_match(text) {
+        // A project that ignores "*.json" must still hear about its settings.
+        let is_ignored = path != SETTINGS && path_is(&self.ignored);
+        if is_ignored || self.comment.is_match(text) {
             return None;
         }
         for (label, line) in &self.custom {

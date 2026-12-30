@@ -171,7 +171,9 @@ Add `.own-your-code.json` to the repository. Everything in it is optional.
 }
 ```
 
-`mode` replaces your own mode in this repository. `high`, `ignore` and `patterns` change what counts as risky. `notes` gives the agent facts for better questions. Run `own-your-code check` to preview what matches and validate the file.
+`mode` replaces your own mode in this repository. `high`, `ignore` and `patterns` change what counts as risky. `notes` gives the agent facts for better questions.
+
+The settings count once they are committed. Otherwise an agent could switch the reminder off and then commit anything. For the same reason, a commit that changes them is paused too. To try them out before that, run `own-your-code check`: it uses the file on your disk, and tells you when something in it is wrong.
 
 ## Limits
 

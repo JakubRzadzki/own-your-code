@@ -18,7 +18,7 @@ use crate::command::{Commit, path_from};
 use crate::config::{Config, Mode, short};
 use crate::docstring::{docstring_lines, is_python};
 use crate::files::{self, hash};
-use crate::risk::{Rules, validate_settings};
+use crate::risk::{Rules, SETTINGS, validate_settings};
 use crate::say;
 
 const MAX_SHOWN: usize = 6;
@@ -310,13 +310,13 @@ fn own_folder_from(payload: &Value) -> PathBuf {
 
 /// Runs git with optional timeout and active-child tracking so a timed-out hook never leaves an
 /// orphaned git process running in the background.
-struct Git {
+pub struct Git {
     child: Arc<Mutex<Option<Child>>>,
     deadline: Option<Instant>,
 }
 
 impl Git {
-    fn plain() -> Git {
+    pub fn plain() -> Git {
         Git { child: Arc::new(Mutex::new(None)), deadline: None }
     }
 
@@ -401,14 +401,20 @@ impl Repository {
     }
 }
 
+/// The settings of a project, as they are in its last commit. Null if there are none, and None if
+/// they are broken. What is only on the disk does not count: an agent could write "quiet" there and
+/// then commit anything.
+pub fn committed_settings(root: &Path, git: &Git) -> Option<Value> {
+    let text = git.run(root, &format!("show HEAD:{SETTINGS}"), &[]).unwrap_or_default();
+    if text.trim().is_empty() {
+        return Some(Value::Null);
+    }
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
 /// Decides if the commit has to wait, and remembers that. Returns the mode and the risky places.
 fn check(repo: &Repository, commit: &Commit, git: &Git) -> Option<(Mode, String)> {
-    let settings = read(&repo.root.join(".own-your-code.json")).ok()?;
-    let settings: Value = if settings.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_str(settings.trim_start_matches('\u{feff}')).ok()?
-    };
+    let settings = committed_settings(&repo.root, git)?;
     let own_mode = Config::load().unwrap_or_default().mode;
     let mode = settings["mode"].as_str().and_then(Mode::from_name).unwrap_or(own_mode);
     if mode == Mode::Quiet {
@@ -516,7 +522,8 @@ fn find_risky_lines(
     }
     let mut risky = without_docstrings(found, repo, rules, git);
     // How many more times a line is added than removed. If that is 0, it has only moved, for
-    // example with its file, or it has other line ends now.
+    // example with its file, or it has other line ends now. In the settings, a line that moves
+    // changes something: "pay/*" can go from "high" to "ignore".
     let mut balance: HashMap<String, i32> = HashMap::new();
     for (line, _) in &risky {
         let text = line.text.trim_end().to_string();
@@ -524,7 +531,7 @@ fn find_risky_lines(
     }
     risky.retain(|(line, _)| {
         let net = balance[line.text.trim_end()];
-        (net > 0 && line.is_added) || (net < 0 && !line.is_added)
+        line.path == SETTINGS || (net > 0 && line.is_added) || (net < 0 && !line.is_added)
     });
     Some(risky)
 }

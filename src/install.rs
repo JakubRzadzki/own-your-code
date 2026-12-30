@@ -585,8 +585,7 @@ fn is_home(folder: &Path) -> bool {
 
 /// The mode that this repository asks for in its own settings.
 fn mode_of_repository() -> Option<Mode> {
-    let text = fs::read_to_string(repository()?.join(".own-your-code.json")).ok()?;
-    let settings: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let settings = reminder::committed_settings(&repository()?, &reminder::Git::plain())?;
     Mode::from_name(settings["mode"].as_str()?)
 }
 
