@@ -307,6 +307,8 @@ python tests/real_agents.py codex gemini    # the real agents with a fake model,
 claude plugin eval plugin --runs 1          # the skills on a real model, counts towards your usage
 ```
 
+Have you found a security problem? [SECURITY.md](SECURITY.md) says how to report it privately.
+
 ## License
 
 MIT
