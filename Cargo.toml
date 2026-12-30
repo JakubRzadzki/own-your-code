@@ -1,6 +1,6 @@
 [package]
 name = "own-your-code"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Understand AI-written code before you ship it: installs the skills and the commit reminder for your AI agents."
