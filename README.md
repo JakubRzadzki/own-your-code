@@ -89,6 +89,7 @@ agent   1. Wrong. dedupe() only cleans the input. The append writes the same day
 | `explain-back` | before a commit or pull request | Sorts the change by risk, asks up to 5 questions, corrects your answers. `quick` means 3 questions, high risk only |
 | `understanding-debt` | after shipping, or in a practice hour | Keeps a private list of what you did not understand, asks you again days later, and helps you rewrite it by hand |
 | `session-notes` | at the end of a session, or after a hard bug | Writes down what went wrong, where, what solved it and how to avoid it. The next session of your agent starts with that |
+| `silent-failures` | when a job looks fine and you do not trust it | Finds what goes wrong without anybody noticing, keeps it in a table, and fixes it one by one, each with a test |
 | `project-notes` | when you want to find your way back later | Writes notes about the project into your Obsidian vault, more of them for a bigger project, with Mermaid and draw.io diagrams. Run it again and it updates only what changed |
 
 Name a skill in the conversation, or type `/own-your-code:explain-back` in Claude Code.
@@ -100,6 +101,8 @@ There is also a **commit reminder**. When an agent is about to commit code that 
 | `remind` | It is paused once. Run the same command again and it goes through |
 | `strict` | It stays paused until you explained the code, or said why not. The reason goes to `.understanding/debt.md` |
 | `quiet` | Nothing. You only have the skills |
+
+Strict relies on honesty. The agent is told to run `own-your-code explained` only after you answered, but nothing can force it to.
 
 What you got wrong in `explain-back` comes back: after 3 days the `understanding-debt` skill asks you about the same code again. If you know it then, it asks after 14 more days and after 60 more, and closes the item. A wrong answer starts over. In Claude Code, the first session of the day tells you when something is waiting. The list is `.understanding/debt.md` in your repository, and Git never sees it. `own-your-code stats` shows with which kind of risk you have the most trouble.
 
@@ -115,7 +118,14 @@ What went wrong in the code comes back too. `session-notes` writes a note about 
 
 In Claude Code, every session starts with the 10 newest of these notes, so the agent does not make the same mistake again. In all agents, a paused commit shows the notes about its files. If `.understanding` is in Git, no agent gets to see them, because then somebody else could have written them.
 
-Strict relies on honesty. The agent is told to run `own-your-code explained` only after you answered, but nothing can force it to.
+What goes wrong **without anybody noticing** gets a table of its own. Tell your agent "find the silent failures", and it fills `.understanding/silent-failures.md`:
+
+| # | Where | What goes wrong | What you see | What really happens | Fix | Status |
+|---|---|---|---|---|---|---|
+| 1 | `jobs/load.py load()` | an error of the source is caught, and the day counts as empty | the job ends without an error | the costs of that day are deleted and not written again | let the error through, and stop when a weekday has 0 rows | open since 2026-12-30 |
+| 2 | `api/prices.py rate()` | a missing exchange rate becomes 1 | nothing | invoices in yen are far too high | raise an error for an unknown currency | fixed 2026-12-31 |
+
+Then say "fix the silent failures". It takes the worst one first, writes a test that shows it, fixes it and closes the row. Until then nobody forgets it: the first session of the day in Claude Code tells you how many are open, the agent knows them and fixes one when it changes the same place anyway, and a paused commit shows those about its files.
 
 ## How risky code fails
 
@@ -153,6 +163,8 @@ own-your-code missed --at "refunds.py refund()" "a retry pays the user twice"
 own-your-code lesson                                          list what went wrong before, and how to avoid it
 own-your-code lesson "a retry paid the user twice" --at "refunds.py refund()" --solution "..." --avoid "..."
                                                               write it down, best with the session-notes skill
+own-your-code silent-failures                                 list what still goes wrong without anybody noticing
+own-your-code silent-failures --fixed 1                       close one, or keep it as it is: --accepted 2 --why "it is only a cache"
 own-your-code stats                                           which kinds of risk failed or were missed in the last 90 days
 own-your-code learn [money]                                   how risky code fails, and what prevents it
 own-your-code uninstall [--agent kiro]

@@ -10,6 +10,7 @@ Versions 0.4.3 to 0.7.0 were never published, so this is everything since 0.4.2.
 
 - `own-your-code learn` shows for 15 kinds of risk how such code fails, what prevents it, how you test it, and something that really happened, with the sources. The skills use the same list to find holes and to teach you on your own code.
 - The new skill `session-notes` writes down what went wrong in a session, where, what solved it and how to avoid it. In Claude Code, the next session starts with these notes. In all agents, a paused commit shows those about its files.
+- The new skill `silent-failures` finds what goes wrong without anybody noticing, keeps it in a table with the fix, and fixes it one by one, each with a test. Your agent knows what is still open and fixes it when it changes the same place anyway.
 - What you got wrong in `explain-back` comes back after 3, 14 and 60 days. `own-your-code review` lists it, and `own-your-code stats` shows with which kind of risk you have the most trouble.
 
 **Find more of it**

@@ -98,6 +98,6 @@ End with one of these:
 
 When it is ready, offer to turn their answers into a short pull request description: what it does, how it can fail, what the reviewer should look at. Use their words and fix only the facts. The reviewer then reads what the author understood, not what the AI claims.
 
-If a bug in this session took more than one try, offer to write it down with the `session-notes` skill, so that it does not come back.
+If a bug in this session took more than one try, offer to write it down with the `session-notes` skill, so that it does not come back. If something can go wrong here without anybody noticing and it stays that way for now, offer to put it on the list of the `silent-failures` skill.
 
 It is the developer's decision. If they want to ship anyway, say in one line what stays unexplained and do what they ask. Do not block or lecture.
