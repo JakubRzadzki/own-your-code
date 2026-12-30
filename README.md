@@ -85,7 +85,7 @@ agent   1. Wrong. dedupe() only cleans the input. The append writes the same day
 |---|---|---|
 | `plan-first` | before coding | You describe the plan. It finds missing edge cases and splits the work into small steps |
 | `explain-back` | before a commit or pull request | Sorts the change by risk, asks up to 5 questions, corrects your answers. `quick` means 3 questions, high risk only |
-| `understanding-debt` | after shipping, or in a practice hour | Keeps a private list of what you did not understand and helps you rewrite it by hand |
+| `understanding-debt` | after shipping, or in a practice hour | Keeps a private list of what you did not understand, asks you again days later, and helps you rewrite it by hand |
 | `project-notes` | when you want to find your way back later | Writes notes about the project into your Obsidian vault, more of them for a bigger project, with Mermaid and draw.io diagrams. Run it again and it updates only what changed |
 
 Name a skill in the conversation, or type `/own-your-code:explain-back` in Claude Code.
@@ -111,6 +111,7 @@ own-your-code check [--staged | --base main | files...]       preview high-risk 
 own-your-code check --base main --github                      the same, as warnings in a pull request on GitHub
 own-your-code history                                         how many of the last 200 commits it would have paused, and why
 own-your-code debt                                            list open items in .understanding/debt.md
+own-your-code review                                          list what you got wrong before and should answer again today
 own-your-code missed --at "refunds.py refund()" "a retry pays the user twice"
                                                               write down a wrong answer, so that it comes back in 3 days
 own-your-code uninstall [--agent kiro]

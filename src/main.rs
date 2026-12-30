@@ -78,6 +78,12 @@ enum Command {
     },
     /// List open items in .understanding/debt.md
     Debt,
+    /// List what comes back for a review today
+    Review {
+        /// Close this item, because its code does not exist any more
+        #[arg(long, value_name = "NUMBER")]
+        gone: Option<usize>,
+    },
     /// Write down what somebody got wrong about the code, so that it comes back in 3 days
     Missed {
         /// The file and the function, like "refunds.py refund()"
@@ -142,6 +148,7 @@ fn main() {
         }
         Some(Command::History) => reminder::history(dir),
         Some(Command::Debt) => debt::debt(dir),
+        Some(Command::Review { gone }) => debt::review(gone, dir),
         Some(Command::Missed { at, what }) => debt::missed(&at, &what, dir),
         Some(Command::Explained) => reminder::explained(dir),
         Some(Command::Skip { reason }) => reminder::skip(&reason.join(" "), dir),

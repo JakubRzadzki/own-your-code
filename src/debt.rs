@@ -1,11 +1,12 @@
 //! What people did not understand: the list in .understanding/debt.md. It is their own, so git never
 //! sees it.
 
-use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::{env, fs};
 
 use chrono::{Days, Local, NaiveDate};
 
+use crate::files;
 use crate::reminder::{Git, Repository, append, read};
 use crate::risk::pattern;
 use crate::say;
@@ -68,6 +69,120 @@ fn path_in(root: &Path, start: &Path, file: &str) -> String {
     inside.unwrap_or_else(|| Path::new(file)).display().to_string().replace('\\', "/")
 }
 
+/// Lists what comes back today, or closes the item whose code is gone.
+pub fn review(gone: Option<usize>, dir: Option<&Path>) -> Result<(), String> {
+    let root = root_of(dir);
+    let file = root.join(DEBT);
+    let text = files::read(&file)?.unwrap_or_default();
+    let reviews = reviews(&text);
+
+    if let Some(number) = gone {
+        let item = reviews.iter().find(|item| item.number == number).ok_or_else(|| {
+            format!(
+                "There is no item {number} to review. `own-your-code review` shows the numbers."
+            )
+        })?;
+        let closed = item.start.replacen("[ ]", "[x]", 1);
+        change_line(&file, &text, item.line, &format!("{closed} (gone {})", today()))?;
+        say(&format!("Closed: {}", item.place));
+        return Ok(());
+    }
+
+    let today = today();
+    let due: Vec<_> = reviews.iter().filter(|item| item.day <= today).collect();
+    if due.is_empty() {
+        say(&match reviews.iter().map(|item| item.day).min() {
+            Some(day) => format!("Nothing to review today. The next one comes back on {day}."),
+            None => "Nothing to review.".to_string(),
+        });
+        return Ok(());
+    }
+    let things = if due.len() == 1 { "thing" } else { "things" };
+    say(&format!("{} {things} to review:\n", due.len()));
+    let mut gone = None;
+    for item in due {
+        let mut hint = "";
+        if !is_there(&root, item.place) {
+            hint = " (not there any more)";
+            gone = gone.or(Some(item.number));
+        }
+        say(&format!("{:>4}  {}{hint}", item.number, item.place));
+    }
+    say(&format!(
+        "\nWhat does this code do, and how can it fail? The notes in {DEBT} are the answers, so look \
+         at them last.\nOr let your agent ask you: \"review my understanding debt\""
+    ));
+    if let Some(number) = gone {
+        say(&format!(
+            "If the code did not only move, close its item: own-your-code review --gone {number}"
+        ));
+    }
+    Ok(())
+}
+
+/// An open item that comes back, like
+/// - [ ] 2026-12-30 | medium | `refunds.py refund()` | a retry pays the user twice | review 2027-01-02
+struct Review<'a> {
+    /// Its place in the list. Closed items count too, so an item always keeps its number.
+    number: usize,
+    /// Where its line is in the file, from 0.
+    line: usize,
+    /// The line without its last column.
+    start: &'a str,
+    place: &'a str,
+    day: NaiveDate,
+}
+
+fn reviews(text: &str) -> Vec<Review<'_>> {
+    let date = pattern(r"(?i)^\s*review:?\s+(\d{4}-\d\d-\d\d)\s*$");
+    let lines = text.lines().enumerate();
+    let items = lines.filter_map(|(line, text)| Some((line, text, read_item(text)?)));
+    let reviews = items.zip(1..).filter_map(|((line, text, (is_open, _)), number)| {
+        let (start, last) = text.rsplit_once('|').filter(|_| is_open)?;
+        let day = date.captures(last)?[1].parse().ok()?;
+        let place = start.split('|').nth(2)?.trim().trim_matches('`');
+        Some(Review { number, line, start: start.trim_end(), place, day })
+    });
+    reviews.collect()
+}
+
+/// Is the code still there? Of a name like "Refund.pay_back(user)", the last word has to be in the
+/// file.
+fn is_there(root: &Path, place: &str) -> bool {
+    let (file, name) = split_place(place);
+    let Ok(content) = fs::read(root.join(file)) else { return false };
+    let content = String::from_utf8_lossy(&content);
+    let last_word = pattern(r"(\w+)\W*$");
+    let name = name.split('(').next().unwrap_or_default();
+    let mut words = name.split_whitespace().filter_map(|part| last_word.captures(part));
+    name.is_empty() || words.any(|word| pattern(&format!(r"\b{}\b", &word[1])).is_match(&content))
+}
+
+/// Changes one line of the list, and nothing else in the file.
+fn change_line(file: &Path, text: &str, line: usize, new: &str) -> Result<(), String> {
+    let mut lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let end = &lines[line][lines[line].trim_end_matches(['\r', '\n']).len()..];
+    let new = format!("{new}{end}");
+    lines[line] = &new;
+    files::write_through_link(file, lines.concat().as_bytes())
+}
+
+/// The folder with the list: the root of the repository, or this folder if there is none.
+fn root_of(dir: Option<&Path>) -> PathBuf {
+    let start = dir.unwrap_or_else(|| Path::new("."));
+    Repository::at(start, &Git::plain()).map_or_else(|| start.to_path_buf(), |repo| repo.root)
+}
+
+/// Is this item open, and what comes after the box? None if the line is not an item.
+fn read_item(line: &str) -> Option<(bool, &str)> {
+    let (mark, rest) = line.trim().strip_prefix("- [")?.split_once("] ")?;
+    match mark {
+        " " => Some((true, rest)),
+        "x" | "X" => Some((false, rest)),
+        _ => None,
+    }
+}
+
 /// Adds items to the list of the understanding-debt skill. It is private, so git must not see it.
 pub fn add(repo: &Repository, items: &str) -> Result<(), String> {
     let git = Git::plain();
@@ -86,10 +201,7 @@ pub fn add(repo: &Repository, items: &str) -> Result<(), String> {
 /// Lists open items in `.understanding/debt.md`, high risk first then oldest first, with a 30-day
 /// summary.
 pub fn debt(dir: Option<&Path>) -> Result<(), String> {
-    let git = Git::plain();
-    let start = dir.unwrap_or_else(|| Path::new("."));
-    let root = Repository::at(start, &git).map_or_else(|| start.to_path_buf(), |repo| repo.root);
-    let text = read(&root.join(DEBT))?;
+    let text = read(&root_of(dir).join(DEBT))?;
     if text.trim().is_empty() {
         say("No open understanding debt.");
         return Ok(());
@@ -146,14 +258,7 @@ fn parse_debt(text: &str) -> ParsedDebt {
 
     for line in text.lines() {
         let trimmed = line.trim();
-        let (is_open, rest) = if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
-            (true, rest)
-        } else if let Some(rest) = trimmed.strip_prefix("- [x] ").or(trimmed.strip_prefix("- [X] "))
-        {
-            (false, rest)
-        } else {
-            continue;
-        };
+        let Some((is_open, rest)) = read_item(trimmed) else { continue };
         let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
         let date_str = parts.first().copied().unwrap_or_default();
         if NaiveDate::parse_from_str(date_str, "%Y-%m-%d").is_ok_and(|date| date >= cutoff) {

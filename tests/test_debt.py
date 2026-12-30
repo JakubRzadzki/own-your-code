@@ -132,6 +132,120 @@ class DebtTest(unittest.TestCase):
         self.run_program("missed", "--at", "refunds.py refund()", "x")
         self.assertRegex(self.list.read_text("utf-8"), r"- \[ \] \d{4}-\d\d-\d\d \|.*\| review \d{4}-\d\d-\d\d\n")
 
+    # Ask again
+
+    def make_list(self, *items):
+        """A list with these items, and the code for them."""
+        self.write("a.py", "def run():\n    pass\n")
+        self.write(".understanding/debt.md", HEADING + "".join(f"- {item}\n" for item in items))
+
+    def test_a_wrong_answer_comes_back_after_three_days(self):
+        self.write("refunds.py", REFUND)
+        self.run_program("missed", "--at", "refunds.py refund()", "a retry pays the user twice")
+        for day in ("2026-12-30", "2027-01-01"):
+            self.today = day
+            output = self.run_program("review")
+            self.assertNotIn("refund()", output)
+            self.assertIn("2027-01-02", output)
+        for day in ("2027-01-02", "2027-02-01"):
+            self.today = day
+            self.assertIn("1  refunds.py refund()\n", self.run_program("review"))
+
+    def test_review_lists_what_is_due(self):
+        self.make_list(
+            "[ ] 2026-12-01 | high | `a.py:1 run()` | no date for a review",
+            "[ ] 2026-12-27 | medium | `a.py run()` | due today | review 2026-12-30",
+            "[X] 2026-12-02 | medium | `a.py run()` | closed | review 2026-12-03",
+            "[ ] 2026-12-28 | medium | `a.py` | due tomorrow | review 2026-12-31",
+            "[ ] 2026-12-02 | high | `a.py` | due long ago | review 2026-12-05",
+        )
+        output = self.run_program("review")
+        self.assertIn("2 things to review", output)
+        items = [line.strip() for line in output.splitlines() if line.startswith("  ")]
+        self.assertEqual(items, ["2  a.py run()", "5  a.py"])
+        self.assertNotIn("due", output)  # the notes are the answers
+        self.today = "2026-12-04"
+        self.assertIn("comes back on 2026-12-05", self.run_program("review"))
+
+    def test_review_reads_lines_that_an_agent_wrote(self):
+        self.make_list(
+            "[ ] 2026-12-02 | medium | a.py run() | a | b | Review: 2026-12-05",
+            "[ ] 2026-12-02 | medium | `a.py:1 run()` | review 2026-12-05 ",
+            "[ ] 2026-12-02 | medium | `a.py` | c | review soon",
+            "[ ] 2026-12-02 | medium | `a.py` | d | review 2026-13-45",
+        )
+        output = self.run_program("review")
+        items = [line.strip() for line in output.splitlines() if line.startswith("  ")]
+        self.assertEqual(items, ["1  a.py run()", "2  a.py:1 run()"])
+
+    def test_review_without_dates(self):
+        self.assertEqual(self.run_program("review"), "Nothing to review.\n")
+        self.make_list("[ ] 2026-12-01 | high | `a.py:1 run()` | why it runs twice")
+        self.assertEqual(self.run_program("review"), "Nothing to review.\n")
+        self.assertIn("why it runs twice", self.run_program("debt"))
+
+    def test_review_says_what_is_not_there_any_more(self):
+        self.write("pay.py", "class Refund:\n    def pay_back(self): pass\n")
+        self.write("Dockerfile", "FROM a AS build\n")
+        for place, is_there in {
+            "pay.py": True,
+            "pay.py Refund.pay_back(user)": True,
+            "pay.py Refund.pay()": False,
+            "pay.py refund()": False,
+            "old.py run()": False,
+            "old.py": False,
+            "Dockerfile build stage": True,
+            "Dockerfile": True,
+        }.items():
+            self.make_list(f"[ ] 2026-12-01 | medium | `{place}` | x | review 2026-12-04")
+            output = self.run_program("review")
+            self.assertEqual("not there any more" not in output, is_there, place)
+            self.assertEqual("--gone 1" not in output, is_there, place)
+
+    def test_review_closes_what_is_gone(self):
+        items = [
+            "[ ] 2026-12-01 | medium | `a.py run()` | first | review 2026-12-04",
+            "[ ] 2026-12-01 | medium | `b.py run()` | Żółw | review 2026-12-04",
+            "[ ] 2026-12-01 | medium | `c.py run()` | third | review 2026-12-04",
+        ]
+        self.make_list(*items)
+        text = "\ufeff" + self.list.read_text("utf-8").replace("\n", "\r\n") + "my own notes"
+        self.list.write_text(text, "utf-8", newline="")
+        self.assertIn("--gone 2\n", self.run_program("review"))
+        self.run_program("review", "--gone", "2")
+        closed = "[x] 2026-12-01 | medium | `b.py run()` | Żółw (gone 2026-12-30)"
+        self.assertEqual(self.list.read_bytes().decode("utf-8"), text.replace(items[1], closed))
+        self.assertIn("3  c.py run()", self.run_program("review"))  # still number 3
+        self.assertIn(" 0 paid", self.run_program("debt"))
+
+    @unittest.skipIf(WINDOWS, "needs links")
+    def test_review_keeps_a_link_to_the_list(self):
+        self.make_list("[ ] 2026-12-01 | medium | `b.py run()` | x | review 2026-12-04")
+        notes = self.home / "debt.md"
+        self.list.rename(notes)
+        self.list.symlink_to(notes)
+        self.run_program("review", "--gone", "1")
+        self.assertTrue(self.list.is_symlink())
+        self.assertIn("(gone 2026-12-30)", notes.read_text("utf-8"))
+
+    def test_review_needs_the_number_of_an_open_item(self):
+        self.make_list(
+            "[ ] 2026-12-01 | high | `a.py:1 run()` | no date for a review",
+            "[x] 2026-12-02 | medium | `a.py run()` | closed | review 2026-12-05",
+        )
+        before = self.list.read_bytes()
+        for number in ("0", "1", "2", "3"):
+            self.assertIn(f"no item {number}", self.run_program("review", "--gone", number, code=1))
+        self.run_program("review", "--gone", "two", code=2)
+        self.assertEqual(self.list.read_bytes(), before)
+
+    def test_review_does_not_damage_a_list_in_another_encoding(self):
+        self.make_list("[ ] 2026-12-01 | medium | `b.py run()` | \u017c\u00f3\u0142w | review 2026-12-04")
+        content = self.list.read_text("utf-8").encode("cp1250")
+        self.list.write_bytes(content)
+        self.assertIn("debt.md", self.run_program("review", "--gone", "1", code=1))
+        self.assertEqual(self.list.read_bytes(), content)
+
 
 if __name__ == "__main__":
     unittest.main()

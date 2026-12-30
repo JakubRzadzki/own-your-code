@@ -1,6 +1,6 @@
 ---
 name: understanding-debt
-description: Keeps a private list of code that shipped before the developer fully understood it, and helps pay it off by rewriting it by hand. Use when the user says "understanding-debt", "log this as debt", "I'll understand this later", "what do I still not understand", or has time to practise coding without AI.
+description: Keeps a private list of code that the developer did not fully understand, asks about it again some days later, and helps pay it off by rewriting it by hand. Use when the user says "understanding-debt", "log this as debt", "I'll understand this later", "what do I still not understand", "review my understanding debt", or has time to practise coding without AI.
 license: MIT
 metadata:
   plugin: own-your-code
@@ -19,7 +19,10 @@ Shipping something half-understood is sometimes the right call. Forgetting about
 
 - [ ] 2026-12-27 | medium | `jobs/load_costs.py:42 dedupe()` | why the window is ordered by ingest time
 - [x] 2026-12-10 | medium | `api/client.py:88 retry()` | what happens after the last retry (paid 2026-12-18)
+- [ ] 2026-12-30 | medium | `refunds.py refund()` | a retry pays the user twice | review 2027-01-02
 ```
+
+The last line comes from `explain-back`: an answer that was wrong, with the day on which to ask again.
 
 ## Add
 
@@ -30,6 +33,18 @@ High risk means it writes or deletes data, joins or deduplicates, handles money,
 ## List
 
 Show open items, high risk first, then oldest first. Add one line: how many were opened and how many were paid in the last 30 days. If more were opened than paid, say so plainly: the pace is too high or the changes are too big.
+
+## Review
+
+Ask again about what they got wrong. Do this when they want a review, or say that something is due.
+
+1. Run `~/.own-your-code/bin/own-your-code review`. It lists what is due today, with numbers. Without this program, take the open items with a `review` date of today or earlier.
+2. Take one item at a time. Read its note in the list and the code as it is now, and ask one question about this code: a concrete situation with real values, and what happens then. The note is about the answer, so do not show it, quote it or hint at it. **Then stop and wait for the answer.**
+3. Check the answer against the code. Say **correct** or **wrong** and what really happens, with `file:line`. Only now show the old note.
+
+If the list says that code is not there any more, look for it first: it may have moved to another file or have another name. Then correct the line in the list. If it is really gone, offer to close the item: `~/.own-your-code/bin/own-your-code review --gone 3`, or `[x]` by hand.
+
+If the code has changed so much that the note is wrong now, say so after the answer, and correct the note.
 
 ## Pay off
 
