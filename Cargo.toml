@@ -7,7 +7,11 @@ description = "Understand AI-written code before you ship it: installs the skill
 authors = ["Jakub Rządzki"]
 repository = "https://github.com/JakubRzadzki/own-your-code"
 license = "MIT"
-publish = false
+readme = "README.md"
+keywords = ["ai", "agents", "claude", "code-review", "git-hooks"]
+categories = ["command-line-utilities", "development-tools"]
+# What the program needs to be built. The plugin's own tests and the pictures stay out.
+include = ["/src", "/build.rs", "/plugin/skills", "/plugin/.claude-plugin", "/CHANGELOG.md", "/LICENSE", "/README.md"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

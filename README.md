@@ -204,6 +204,12 @@ The programs are not signed, so Windows or macOS may warn you about a downloaded
 gh attestation verify own-your-code-x86_64-unknown-linux-musl.tar.gz --repo JakubRzadzki/own-your-code
 ```
 
+With Rust you can build it yourself. Then `own-your-code install` puts it where the agents find it:
+
+```bash
+cargo install --locked --git https://github.com/JakubRzadzki/own-your-code
+```
+
 Skills only, without the program and the reminder:
 
 ```bash
