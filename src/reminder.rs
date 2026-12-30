@@ -1,7 +1,8 @@
 //! The reminder: called before every shell command of an agent, or by git before a commit.
 //! Whatever goes wrong here, the commit or push goes through.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ use crate::files::{self, hash};
 use crate::github;
 use crate::packages::{is_list, new_packages, packages};
 use crate::risk::{
-    ADDS_PACKAGE, Rules, SETTINGS, TestLine, WEAKENS_TEST, question_about, validate_settings,
+    ADDS_PACKAGE, Rules, SETTINGS, TestLine, WEAKENS_TEST, question_about, rank, validate_settings,
 };
 use crate::say;
 
@@ -433,7 +434,8 @@ pub fn committed_settings(root: &Path, commit: &str, git: &Git) -> Option<Value>
 /// Decides if the commit or push has to wait, and remembers that. Returns the mode and the risky
 /// places.
 fn check(repo: &Repository, commit: &Commit, git: &Git) -> Option<(Mode, Risks)> {
-    let seen: HashSet<_> = read(&repo.seen).ok()?.split_whitespace().map(String::from).collect();
+    let mut seen: HashSet<_> =
+        read(&repo.seen).ok()?.split_whitespace().map(String::from).collect();
     let pushes = Push::read(repo, commit, git);
     // A merged branch can bring its own settings. Until somebody has seen them, those of the server
     // count.
@@ -457,7 +459,7 @@ fn check(repo: &Repository, commit: &Commit, git: &Git) -> Option<(Mode, Risks)>
         lines.retain(|(line, label)| label != WEAKENS_TEST || !seen.contains(&line.hash()));
         risky.extend(lines);
     }
-    let risks = Risks::new(risky, seen);
+    let risks = Risks::new(risky, &mut seen);
     if risks.hashes.is_empty() {
         return None;
     }
@@ -507,7 +509,7 @@ struct Risks {
 }
 
 impl Risks {
-    fn new(risky: Vec<(Line, String)>, mut seen: HashSet<String>) -> Risks {
+    fn new(risky: Vec<(Line, String)>, seen: &mut HashSet<String>) -> Risks {
         let mut risks = Risks::default();
         let mut listed = HashSet::new();
         for (line, label) in risky {
@@ -1019,24 +1021,41 @@ fn new_files(repo: &Repository, commit: &Commit, git: &Git) -> Option<Vec<Line>>
     Some(lines)
 }
 
+/// How git has to write changes, so that we can read them. Every one of these can be different in the
+/// user's own settings.
+const DIFF_OPTIONS: &str = "--unified=0 --no-color --no-ext-diff --no-textconv \
+                            --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --find-renames \
+                            --no-relative --submodule=short --";
+
 /// The added and removed lines since "HEAD", only what is staged with "--cached", or what happened
 /// between two commits with "old new".
-/// Streams git's output and skips huge files so a vendored bundle cannot blow past the timeout.
 fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<Line>> {
-    // Every one of these can be different in the user's own git settings.
-    let options = "--unified=0 --no-color --no-ext-diff --no-textconv \
-                   --inter-hunk-context=0 --src-prefix=a/ --dst-prefix=b/ --find-renames \
-                   --no-relative --submodule=short --";
-    let stdout = git.spawn(folder, &format!("diff {since} {options}"), paths)?;
-    let mut reader = BufReader::new(stdout);
-    let mut lines = Vec::new();
-    let mut path = String::new();
-    let (old_version, new_version) = match since.split_once(' ') {
+    let versions = match since.split_once(' ') {
         Some((old, new)) => (Some(old), Some(new)),
         None if since == "--cached" => (Some("HEAD"), Some(":0")),
         None if since == "-p" => (Some(":0"), None), // the disk compared with the index
         None => (Some("HEAD"), None),
     };
+    let stdout = git.spawn(folder, &format!("diff {since} {DIFF_OPTIONS}"), paths)?;
+    let Some((lines, is_complete)) = read_diff(BufReader::new(stdout), versions, git) else {
+        git.finish(true);
+        return None;
+    };
+    let is_fine = git.finish(!is_complete);
+    // When there is too much, the first part has to do.
+    if is_fine || (!is_complete && !git.is_timed_out()) { Some(lines) } else { None }
+}
+
+/// Reads the changes that git writes. The versions are the old and the new one, as in `Source`.
+/// Skips huge files so a vendored bundle cannot blow past the timeout, and stops when there is too
+/// much. Then the second answer is false.
+fn read_diff(
+    mut reader: impl BufRead,
+    (old_version, new_version): (Option<&str>, Option<&str>),
+    git: &Git,
+) -> Option<(Vec<Line>, bool)> {
+    let mut lines = Vec::new();
+    let mut path = String::new();
     let mut old_source = None;
     let mut file = Rc::new(Versions { old: None, new: None });
     let mut old_number = 0;
@@ -1047,22 +1066,16 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
     let mut file_bytes = 0usize;
     let mut total_bytes = 0usize;
     let mut raw = Vec::new();
-    let mut stopped_early = false;
 
     loop {
         raw.clear();
-        let size = match reader.read_until(b'\n', &mut raw) {
-            Ok(0) => break,
-            Ok(size) => size,
-            Err(_) => {
-                git.finish(true);
-                return None;
-            }
-        };
+        let size = reader.read_until(b'\n', &mut raw).ok()?;
+        if size == 0 {
+            return Some((lines, true));
+        }
         total_bytes += size;
         if total_bytes > MAX_DIFF_BYTES || git.is_timed_out() {
-            stopped_early = true;
-            break;
+            return Some((lines, false));
         }
         let text = String::from_utf8_lossy(&raw);
         let line = text.trim_end_matches(['\r', '\n']);
@@ -1084,23 +1097,10 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
 
         if line.starts_with("@@") {
             // "@@ -3,2 +5,2 @@": old lines start at 3, new lines start at 5.
-            let Some((old_part, new_part)) = line.split_once('+') else {
-                git.finish(true);
-                return None;
-            };
-            let Some((_, old_part)) = old_part.split_once('-') else {
-                git.finish(true);
-                return None;
-            };
-            let (Some(old), Some(new)) = (
-                old_part.split([',', ' ']).next().and_then(|n| n.parse().ok()),
-                new_part.split([',', ' ']).next().and_then(|n| n.parse().ok()),
-            ) else {
-                git.finish(true);
-                return None;
-            };
-            old_number = old;
-            new_number = new;
+            let (old_part, new_part) = line.split_once('+')?;
+            let (_, old_part) = old_part.split_once('-')?;
+            old_number = old_part.split([',', ' ']).next()?.parse().ok()?;
+            new_number = new_part.split([',', ' ']).next()?.parse().ok()?;
             in_hunk = true;
         } else if in_hunk && line.starts_with(['+', '-']) {
             let is_added = line.starts_with('+');
@@ -1133,12 +1133,6 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
             }
         }
     }
-    drop(reader);
-    if stopped_early {
-        git.finish(true);
-        return if git.is_timed_out() { None } else { Some(lines) };
-    }
-    if git.finish(false) { Some(lines) } else { None }
 }
 
 /// Strict mode: everything the last pause listed has been explained.
@@ -1193,9 +1187,7 @@ pub fn check_cli(
         github::show(found, &mistakes);
         return Ok(());
     }
-    for mistake in &mistakes {
-        eprintln!("Warning: {mistake}");
-    }
+    let is_fine = show_mistakes(&mistakes);
     let findings = found?;
     if findings.is_empty() {
         say("No high-risk changes found.");
@@ -1206,10 +1198,18 @@ pub fn check_cli(
         let labels = findings.iter().map(|finding| finding.label.as_str());
         say(&format!("\nAsk yourself:\n{}", questions(labels)));
     }
-    if !mistakes.is_empty() {
-        return Err("Fix the warnings in .own-your-code.json above.".into());
+    is_fine
+}
+
+fn show_mistakes(mistakes: &[String]) -> Result<(), String> {
+    for mistake in mistakes {
+        eprintln!("Warning: {mistake}");
     }
-    Ok(())
+    if mistakes.is_empty() {
+        Ok(())
+    } else {
+        Err("Fix the warnings in .own-your-code.json above.".into())
+    }
 }
 
 /// A risky line that `own-your-code check` has found.
@@ -1220,6 +1220,15 @@ pub struct Finding {
     /// In the new version of the file, because GitHub shows only that one.
     pub line: usize,
     pub label: String,
+}
+
+/// The settings that people try out before they commit them. What is wrong in them goes into
+/// `mistakes`.
+fn rules_on_disk(root: &Path, mistakes: &mut Vec<String>) -> Result<Rules, String> {
+    let text = read(&root.join(SETTINGS))?;
+    mistakes.extend(validate_settings(&text));
+    let settings = serde_json::from_str(text.trim_start_matches('\u{feff}'));
+    Ok(Rules::new(&settings.unwrap_or_default()))
 }
 
 /// Finds the risky lines, and puts what is wrong in the settings on the disk into `mistakes`.
@@ -1234,14 +1243,7 @@ fn find(
     let start = dir.unwrap_or_else(|| Path::new("."));
     let repo = Repository::at(start, &git);
     let settings_root = repo.as_ref().map_or(start, |repo| repo.root.as_path());
-    let settings_text = read(&settings_root.join(".own-your-code.json"))?;
-    mistakes.extend(validate_settings(&settings_text));
-    let settings: Value = if settings_text.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_str(settings_text.trim_start_matches('\u{feff}')).unwrap_or(Value::Null)
-    };
-    let rules = Rules::new(&settings);
+    let rules = rules_on_disk(settings_root, mistakes)?;
 
     let mut findings = Vec::new();
     if !paths.is_empty() {
@@ -1324,6 +1326,85 @@ fn find(
         }
     }
     Ok(findings)
+}
+
+/// Counts how many of the last commits would have been paused. This changes nothing.
+pub fn history(dir: Option<&Path>) -> Result<(), String> {
+    let git = Git::plain();
+    let start = dir.unwrap_or_else(|| Path::new("."));
+    let repo = Repository::at(start, &git).ok_or("Not inside a Git repository.")?;
+    let mut mistakes = Vec::new();
+    let rules = rules_on_disk(&repo.root, &mut mistakes)?;
+    let is_fine = show_mistakes(&mistakes);
+
+    // The oldest commit comes first, because a line is reported only the first time.
+    let question = format!(
+        "log -p --reverse --no-merges -200 --root --no-show-signature --format=%x00%h {DIFF_OPTIONS}"
+    );
+    let log = Git::plain(); // it runs on while the other one reads whole files
+    let stdout = log.spawn(&repo.root, &question, &[]).ok_or("Cannot start git.")?;
+    let mut reader = BufReader::new(stdout);
+    let (mut commits, mut paused) = (0, 0);
+    let mut seen = HashSet::new();
+    let mut kinds = BTreeMap::new(); // for each label: in how many commits, and the newest place
+    while let Some((commit, changes)) = next_commit(&mut reader) {
+        commits += 1;
+        let before = format!("{commit}^");
+        let versions = (Some(before.as_str()), Some(commit.as_str()));
+        let Some((lines, _)) = read_diff(&changes[..], versions, &git) else { continue };
+        let risky = find_risky_lines(lines, &[], &repo, &rules, &git);
+        let places = Risks::new(risky, &mut seen).places;
+        paused += usize::from(!places.is_empty());
+        let mut labels = HashSet::new();
+        for (place, label) in places {
+            if labels.insert(label.clone()) {
+                let (number, newest) = kinds.entry(label).or_insert((0, String::new()));
+                *number += 1;
+                *newest = format!("{place} in {commit}");
+            }
+        }
+    }
+    drop(reader);
+    let is_complete = log.finish(false);
+
+    if commits == 0 {
+        say("There are no commits here yet.");
+    } else if !is_complete {
+        return Err("Git could not read the last commits.".into());
+    } else if paused == 0 {
+        say(&format!("None of the last {commits} commits would have been paused."));
+    } else {
+        say(&format!(
+            "own-your-code would have paused {paused} of the last {commits} commits. The newest \
+             place of each kind:\n"
+        ));
+        let width = kinds.keys().map(|label| label.chars().count()).max().unwrap_or_default();
+        let mut kinds: Vec<_> = kinds.into_iter().collect();
+        kinds.sort_by_key(|(label, (number, _))| (Reverse(*number), rank(label)));
+        for (label, (number, newest)) in kinds {
+            say(&format!("{number:>5}  {label:<width$}  {newest}"));
+        }
+    }
+    is_fine
+}
+
+/// Reads one commit from `git log`: its name and its changes. None at the end.
+fn next_commit(log: &mut impl BufRead) -> Option<(String, Vec<u8>)> {
+    let mut name = String::new();
+    if log.read_line(&mut name).ok()? == 0 {
+        return None;
+    }
+    let mut changes = Vec::new();
+    // A commit begins with a zero byte, and no line of a change does.
+    while log.fill_buf().ok()?.first().is_some_and(|first| *first != 0) {
+        let mut line = Vec::new();
+        log.read_until(b'\n', &mut line).ok()?;
+        // The reminder does not read more than this either.
+        if changes.len() < MAX_DIFF_BYTES {
+            changes.extend(line);
+        }
+    }
+    Some((name.trim_matches(['\0', '\n']).to_string(), changes))
 }
 
 /// Lists open items in `.understanding/debt.md`, high risk first then oldest first, with a 30-day

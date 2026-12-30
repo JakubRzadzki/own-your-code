@@ -618,7 +618,7 @@ class RealReleaseTest(unittest.TestCase):
         for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME"):
             self.env.pop(name, None)
 
-    def run_script(self, words):
+    def run_script(self, words, **options):
         if WINDOWS:
             script = f"[scriptblock]::Create((Get-Content -Raw '{ROOT / 'install.ps1'}'))"
             command = [
@@ -627,12 +627,12 @@ class RealReleaseTest(unittest.TestCase):
             ]
         else:
             command = ["sh", "-c", f"cat '{ROOT}/install.sh' | sh -s -- {words}"]
-        return self.check(command)
+        return self.check(command, **options)
 
-    def check(self, command):
+    def check(self, command, **options):
         result = subprocess.run(
             command, env=self.env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", **options,
         )
         self.assertEqual(result.returncode, 0, result.stdout)
         print(result.stdout)
@@ -649,8 +649,8 @@ class RealReleaseTest(unittest.TestCase):
         left = [name for name in os.listdir(self.home) if name != "AppData"]  # PowerShell makes it
         self.assertEqual(left, [])
 
-    @unittest.skipIf(WINDOWS, "the action runs on Linux and macOS")
-    def test_the_action_marks_a_line_of_a_pull_request(self):
+    def make_repository(self):
+        """A merged branch with a risky line, like GitHub makes it for a pull request."""
         repo = self.home / "repo"
         repo.mkdir()
 
@@ -666,7 +666,15 @@ class RealReleaseTest(unittest.TestCase):
         git("commit", "-q", "-m", "job")
         git("checkout", "-q", "main")
         git("merge", "-q", "--no-ff", "--no-edit", "feature")
-        output = run_action(self.env, cwd=repo).stdout
+        return repo
+
+    def test_history_before_anything_is_installed(self):
+        output = self.run_script("history", cwd=self.make_repository())
+        self.assertIn("paused 1 of the last 2 commits", output)
+
+    @unittest.skipIf(WINDOWS, "the action runs on Linux and macOS")
+    def test_the_action_marks_a_line_of_a_pull_request(self):
+        output = run_action(self.env, cwd=self.make_repository()).stdout
         self.assertIn("::warning file=job.py,line=1,title=own-your-code: writes or deletes data::", output)
 
 

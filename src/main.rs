@@ -59,6 +59,8 @@ enum Command {
     },
     /// Show what is installed, where, and how strict it is
     Status,
+    /// Show how many of the last 200 commits would have been paused, and why
+    History,
     /// Preview which changes count as high risk and check .own-your-code.json
     Check {
         /// Check only what is staged for commit
@@ -128,6 +130,7 @@ fn main() {
         Some(Command::Check { staged, base, github, paths }) => {
             reminder::check_cli(&paths, staged, base.as_deref(), github, dir)
         }
+        Some(Command::History) => reminder::history(dir),
         Some(Command::Debt) => reminder::debt(dir),
         Some(Command::Explained) => reminder::explained(dir),
         Some(Command::Skip { reason }) => reminder::skip(&reason.join(" "), dir),

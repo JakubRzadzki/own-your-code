@@ -4,6 +4,31 @@ AI writes most of your code. This makes sure you still understand the risky part
 
 It works in Claude Code, GitHub Copilot, Kiro, Codex, Cursor (now Grok Build), Gemini CLI, OpenCode and any other agent that reads `SKILL.md`.
 
+## See it on your own code
+
+This shows how many of the last 200 commits in a repository it would have paused, and why. It only downloads the program, and changes nothing in your agents or your code. Run it in the folder of the repository.
+
+macOS and Linux:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/JakubRzadzki/own-your-code/main/install.sh | sh -s -- history
+```
+
+Windows, in PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/JakubRzadzki/own-your-code/main/install.ps1))) history
+```
+
+```text
+own-your-code would have paused 31 of the last 200 commits. The newest place of each kind:
+
+   14  writes or deletes data             jobs/load_costs.py:41 in 9c1e07b
+    9  handles access or secrets          api/login.py:18 in 52ad3f0
+    7  joins, deduplicates or aggregates  jobs/report.py:77 in 9c1e07b
+    4  adds a package                     requirements.txt:12 in e80b6d4
+```
+
 ## Install
 
 macOS and Linux:
@@ -84,6 +109,7 @@ own-your-code install --project .                             only the skills, i
 own-your-code status                                          what is installed, where, in which mode
 own-your-code check [--staged | --base main | files...]       preview high-risk changes and validate .own-your-code.json
 own-your-code check --base main --github                      the same, as warnings in a pull request on GitHub
+own-your-code history                                         how many of the last 200 commits it would have paused, and why
 own-your-code debt                                            list open items in .understanding/debt.md
 own-your-code uninstall [--agent kiro]
 own-your-code explained                                       strict: the paused code was explained
@@ -209,7 +235,7 @@ Add `.own-your-code.json` to the repository. Everything in it is optional.
 
 `mode` replaces your own mode in this repository. `high`, `ignore` and `patterns` change what counts as risky. `off` switches off a kind of risk, with the name that `check` prints: in a shop, prices are everywhere, so there it can help to mark only the important folders as `high`. `notes` gives the agent facts for better questions.
 
-The settings count once they are committed. Otherwise an agent could switch the reminder off and then commit anything. For the same reason, a commit that changes them is paused too, and `git push` keeps to the old ones until you have seen what a merged branch changes in them. To try them out before that, run `own-your-code check`: it uses the file on your disk, and tells you when something in it is wrong. Only `check --base main` uses the settings of `main`, so that a pull request cannot switch off its own check.
+The settings count once they are committed. Otherwise an agent could switch the reminder off and then commit anything. For the same reason, a commit that changes them is paused too, and `git push` keeps to the old ones until you have seen what a merged branch changes in them. To try them out before that, run `own-your-code check` or `own-your-code history`: both use the file on your disk, and tell you when something in it is wrong. Only `check --base main` uses the settings of `main`, so that a pull request cannot switch off its own check.
 
 ## Limits
 

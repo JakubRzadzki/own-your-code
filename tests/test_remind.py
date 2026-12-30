@@ -1552,6 +1552,107 @@ class RemindTest(unittest.TestCase):
                 self.assertIn("HEAD^1", result.stderr)
                 self.assertIn("fetch-depth: 2", result.stderr)
 
+    # The last commits
+
+    def history(self, **options):
+        result = self.run_program([PROGRAM, "history"], **options)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return result.stdout
+
+    def git_reads(self, text, *words):
+        """Gives Git exactly this text. Otherwise Python changes the line ends on Windows."""
+        return self.run_program(["git", *words], input=text.encode(), encoding=None).stdout.decode()
+
+    def test_history_counts_the_commits_that_would_have_been_paused(self):
+        def commit(files):
+            self.commit(files)
+            return self.git("rev-parse", "--short", "HEAD").stdout.strip()
+
+        first = commit({"job.py": RISKY, "requirements.txt": "flask\n"})
+        self.git("checkout", "-q", "-b", "feature")
+        second = commit({
+            "auth.py": "check_permission(user)\n",
+            "jobs/load.py": "x = 1\n" + RISKY,
+            "jobs/report.py": RISKY,
+        })
+        self.git("checkout", "-q", "-")
+        commit({"notes.py": '"""\nDELETE FROM a\n"""\n'})
+        self.git("merge", "-q", "--no-edit", "feature")  # does not count, because its commits do
+        self.git("mv", "job.py", "jobs/job.py")
+        commit({})
+        commit({"notes.py": ""})
+        third = commit({"auth.py": ""})
+        commit({"auth.py": "check_permission(user)\n"})  # paused before, so not again
+        self.write("not_committed.py", RISKY)
+
+        output = self.history(cwd=self.repo / "jobs")
+        self.assertIn("3 of the last 8 commits", output)
+        self.assertEqual([line.strip() for line in output.splitlines() if line.startswith("  ")], [
+            f"2  writes or deletes data     jobs/load.py:2 in {second}",
+            f"2  handles access or secrets  auth.py:1 in {third}",
+            f"1  adds a package             requirements.txt:1 in {first}",
+        ])
+        self.assertFalse((self.repo / ".git/own-your-code-seen").exists())
+
+    def test_history_has_the_same_order_every_time(self):
+        labels = ["five", "four", "one", "three", "two"]
+        self.commit({f"{label}.py": label for label in labels})
+        patterns = [{"label": label, "match": label} for label in reversed(labels)]
+        self.write(".own-your-code.json", json.dumps({"patterns": patterns}))
+        rows = [line.split() for line in self.history().splitlines() if line.startswith("  ")]
+        self.assertEqual([row[1] for row in rows], labels)
+
+    def test_history_uses_the_settings_on_the_disk(self):
+        self.commit({"job.py": RISKY})
+        self.write(".own-your-code.json", '{"ignore": ["*.py"]}')
+        self.assertEqual(self.history(), "None of the last 2 commits would have been paused.\n")
+
+    def test_history_shows_what_is_wrong_in_the_settings(self):
+        self.commit({"job.py": RISKY})
+        self.write(".own-your-code.json", '{"ignored": ["*.py"]}')
+        result = self.run_program([PROGRAM, "history"])
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('unknown key "ignored"', result.stderr)
+        self.assertIn("1 of the last 2 commits", result.stdout)
+
+    def test_history_stops_after_200_commits(self):
+        def commits(count, files=""):
+            who = "committer T <t@example.com> 0 +0000"
+            return "".join(f"commit refs/heads/long\n{who}\ndata 0\n{files}\n" for _ in range(count))
+
+        stream = commits(1, f"M 644 inline job.py\ndata {len(RISKY)}\n{RISKY}") + commits(199)
+        self.git_reads(stream, "fast-import", "--quiet")
+        self.git("checkout", "-q", "long")
+        self.assertIn("1 of the last 200 commits", self.history())
+        self.git("commit", "-q", "--allow-empty", "-m", "x")
+        self.assertIn("None of the last 200 commits", self.history())
+
+    def test_history_without_commits_or_repository(self):
+        empty = self.home / "empty"
+        empty.mkdir()
+        outside = self.run_program([PROGRAM, "history"], cwd=empty)
+        self.assertEqual((outside.returncode, outside.stdout), (1, ""))
+        self.assertIn("Not inside a Git repository", outside.stderr)
+        self.git("init", "-q", str(empty))
+        self.assertIn("no commits", self.history(cwd=empty))
+
+    def test_history_does_not_depend_on_the_settings_of_git(self):
+        self.commit({"job.py": RISKY})
+        for setting in (
+            "color.ui=always", "diff.noprefix=true", "log.showSignature=true", "log.showRoot=false",
+            "diff.mnemonicPrefix=true", "log.date=raw", "format.pretty=oneline", "diff.external=false",
+        ):
+            self.git("config", *setting.split("="))
+        self.git("checkout", "-q", "--orphan", "root")
+        self.git("commit", "-qm", "root")
+        signature = "gpgsig -----BEGIN PGP SIGNATURE-----\n -----END PGP SIGNATURE-----"
+        signed = self.git("cat-file", "commit", "HEAD").stdout.replace("\n\n", f"\n{signature}\n\n", 1)
+        root = self.git_reads(signed, "hash-object", "-t", "commit", "-w", "--stdin").strip()
+        self.git("reset", "-q", "--soft", root)
+        output = self.history()
+        self.assertIn("1 of the last 1 commits", output)
+        self.assertIn(f"job.py:1 in {root[:7]}\n", output)
+
     # In a pull request on GitHub
 
     def on_github(self, *arguments):
