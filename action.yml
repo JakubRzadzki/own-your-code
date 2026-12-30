@@ -1,0 +1,14 @@
+name: own-your-code
+description: Marks high-risk lines in a pull request and asks one question about each
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      # A download that does not work must not fail the pull request.
+      continue-on-error: true
+      run: |
+        # The program of this version, also when somebody uses the action by the ID of a commit.
+        version=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$GITHUB_ACTION_PATH/Cargo.toml")
+        release=https://github.com/JakubRzadzki/own-your-code/releases/download/v$version
+        export OWN_YOUR_CODE_DOWNLOAD="${OWN_YOUR_CODE_DOWNLOAD:-$release}"
+        sh "$GITHUB_ACTION_PATH/install.sh" check --base HEAD^1 --github

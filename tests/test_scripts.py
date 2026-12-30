@@ -15,8 +15,10 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import textwrap
 import threading
 import time
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path
@@ -42,6 +44,16 @@ fn main() {
     }
 }
 """
+
+
+def run_action(env, **options):
+    """Run the step of action.yml like GitHub does, but with an address or folder from `env`."""
+    step = re.search(r"run: \|\n((?: {8}.*\n)+)", (ROOT / "action.yml").read_text("utf-8"))[1]
+    return subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", textwrap.dedent(step)],
+        env={**env, "GITHUB_ACTION_PATH": str(ROOT)}, stdin=subprocess.DEVNULL, start_new_session=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", **options,
+    )
 
 
 def run_in_terminal(command, env):
@@ -341,6 +353,18 @@ class InstallShTest(ScriptTest):
     def test_ends_with_the_code_of_the_program(self):
         self.assertEqual(self.install("fail").returncode, 7)
 
+    def test_the_action_starts_the_check(self):
+        result = run_action(self.env)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("started with [check --base HEAD^1 --github]", result.stdout)
+
+    def test_the_action_downloads_its_own_version(self):
+        self.add_tool("curl", 'echo "curl $*"; exit 22')
+        del self.env["OWN_YOUR_CODE_DOWNLOAD"]
+        version = tomllib.loads((ROOT / "Cargo.toml").read_text("utf-8"))["package"]["version"]
+        address = f"https://github.com/JakubRzadzki/own-your-code/releases/download/v{version}"
+        self.assertIn(f" {address}/{self.archive.name}\n", run_action(self.env).stdout)
+
     def test_half_a_download_does_nothing(self):
         lines = INSTALL_SH.splitlines(keepends=True)
         halves = ["".join(lines[:count]) for count in range(len(lines))]
@@ -624,6 +648,26 @@ class RealReleaseTest(unittest.TestCase):
         self.check([program, "uninstall", "--yes"])
         left = [name for name in os.listdir(self.home) if name != "AppData"]  # PowerShell makes it
         self.assertEqual(left, [])
+
+    @unittest.skipIf(WINDOWS, "the action runs on Linux and macOS")
+    def test_the_action_marks_a_line_of_a_pull_request(self):
+        repo = self.home / "repo"
+        repo.mkdir()
+
+        def git(*words):
+            who = ["-c", "user.name=Test", "-c", "user.email=test@example.com"]
+            subprocess.run(["git", *who, *words], cwd=repo, env=self.env, check=True)
+
+        git("init", "-q", "-b", "main")
+        git("commit", "-q", "--allow-empty", "-m", "start")
+        git("checkout", "-q", "-b", "feature")
+        (repo / "job.py").write_text('db.execute("DELETE FROM a")\n', "utf-8")
+        git("add", ".")
+        git("commit", "-q", "-m", "job")
+        git("checkout", "-q", "main")
+        git("merge", "-q", "--no-ff", "--no-edit", "feature")
+        output = run_action(self.env, cwd=repo).stdout
+        self.assertIn("::warning file=job.py,line=1,title=own-your-code: writes or deletes data::", output)
 
 
 if __name__ == "__main__":
