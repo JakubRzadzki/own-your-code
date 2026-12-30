@@ -237,7 +237,7 @@ The reminder can also be a Git hook. With [pre-commit](https://pre-commit.com), 
 ```yaml
 repos:
   - repo: https://github.com/JakubRzadzki/own-your-code
-    rev: v0.7.0
+    rev: v0.8.0
     hooks:
       - id: own-your-code
 ```
@@ -267,7 +267,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 2
-      - uses: JakubRzadzki/own-your-code@v0.7.0
+      - uses: JakubRzadzki/own-your-code@v0.8.0
 ```
 
 The summary of the run lists all risky lines. The check never fails the pull request, and it uses the settings of the branch that the pull request goes to.
