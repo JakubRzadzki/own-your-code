@@ -66,19 +66,25 @@ fn lines_of(code: &str, name: &str) -> Range<usize> {
     start.map_or(whole_file, |start| start + 1..start + 2 + below(start))
 }
 
-/// Sums up the last 90 days. What somebody missed most comes first.
-pub fn stats(dir: Option<&Path>) -> Result<(), String> {
-    let text = read(&root_of(dir).join(HISTORY))?;
+/// How often each kind of risk was missed, explained and skipped in the last 90 days.
+pub fn last_90_days(root: &Path) -> Result<BTreeMap<String, [usize; EVENTS.len()]>, String> {
+    let text = read(&root.join(HISTORY))?;
     let start = today() - Days::new(90);
-    let mut kinds: BTreeMap<&str, [usize; EVENTS.len()]> = BTreeMap::new();
+    let mut kinds: BTreeMap<String, [usize; EVENTS.len()]> = BTreeMap::new();
     for line in text.lines() {
         let columns: Vec<&str> = line.splitn(3, '\t').collect();
         let [day, event, kind] = columns[..] else { continue };
         let is_new = day.parse::<NaiveDate>().is_ok_and(|day| day >= start);
         if is_new && let Some(event) = EVENTS.iter().position(|known| *known == event) {
-            kinds.entry(kind).or_default()[event] += 1;
+            kinds.entry(kind.to_string()).or_default()[event] += 1;
         }
     }
+    Ok(kinds)
+}
+
+/// Sums up the last 90 days. What somebody missed most comes first.
+pub fn stats(dir: Option<&Path>) -> Result<(), String> {
+    let kinds = last_90_days(&root_of(dir))?;
     if kinds.is_empty() {
         say("Nothing was missed, explained or skipped in the last 90 days.");
         return Ok(());

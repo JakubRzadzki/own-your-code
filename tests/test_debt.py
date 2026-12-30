@@ -1,4 +1,5 @@
-"""Tests for what people did not understand: the list in .understanding and its reviews.
+"""Tests for what people did not understand: the list in .understanding, its reviews, and what they
+can learn from it.
 Run: cargo build, then python -m unittest discover tests
 
 They set the date of today for the program, because nobody waits 60 days for a test.
@@ -6,6 +7,7 @@ They set the date of today for the program, because nobody waits 60 days for a t
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -537,6 +539,64 @@ class DebtTest(unittest.TestCase):
         self.assertRegex(output, r"(?m)^ *missed +explained +skipped")
         self.today = "2027-06-01"
         self.assertIn("Nothing", self.run_program("stats"))
+
+    # Learn how code like this fails
+
+    def kinds(self):
+        """The rows of `own-your-code learn`, as [(how often it was missed, kind of risk)]."""
+        rows = re.findall(r"^ {,5}(\d*)  (\w.*?)  +\w.*\?$", self.run_program("learn"), re.MULTILINE)
+        self.assertEqual(len(rows), 14, self.run_program("learn"))
+        return rows
+
+    def test_learn_lists_all_kinds_of_risk(self):
+        kinds = self.kinds()
+        self.assertEqual(kinds[0], ("", "changes what own-your-code checks"))
+        self.assertEqual(kinds[-1], ("", "other"))
+        output = self.run_program("learn")
+        self.assertRegex(output, r"calculates money +Who rounds, when, and in which currency\?\n")
+        self.assertIn("own-your-code learn money", output)
+        self.assertEqual(self.run_program("learn", cwd=self.home), output)  # also without a repository
+
+    def test_learn_begins_with_what_was_missed_most(self):
+        for kind, day in (("calculates money", "12-01"), ("calculates money", "12-02"), ("other", "12-03"),
+                          ("weakens a test", "01-01"), ("our own kind", "12-04")):
+            self.write_history(f"2026-{day}\tmissed\t{kind}", f"2026-{day}\texplained\tdeploys or publishes")
+        self.assertEqual(
+            self.kinds()[:3], [("2", "calculates money"), ("1", "other"), ("", "changes what own-your-code checks")]
+        )
+        self.assertIn("own-your-code learn calculates money", self.run_program("learn"))
+
+    def write_history(self, *lines):
+        history = self.repo / ".understanding/history.tsv"
+        old = history.read_text("utf-8") if history.exists() else "date\tevent\tkind of risk\n"
+        self.write(".understanding/history.tsv", old + "".join(f"{line}\n" for line in lines))
+
+    def test_learn_shows_what_goes_wrong_and_what_prevents_it(self):
+        for _, kind in self.kinds():
+            output = self.run_program("learn", *kind.split())
+            with self.subTest(kind):
+                self.assertTrue(output.startswith(f"{kind}: "), output)
+                failures, story = output.split("\nIt happened\n")
+                count = failures.count("    Prevent it  ")
+                self.assertGreaterEqual(count, 2)
+                self.assertEqual(failures.count("    Test it     "), count)
+                self.assertRegex(failures, r"(?m)^ {16}https://\S+$")
+                self.assertRegex(story, r"^  In |^  From |^  At ")
+                self.assertRegex(story, r"(?m)^  https://\S+$")
+                self.assertNotRegex(output, r"(?m)\]\(|\||^#| $")  # nothing is left of the Markdown
+                lines = [line for line in output.splitlines() if "https://" not in line]
+                self.assertLessEqual(max(map(len, lines)), 100)
+
+    def test_learn_takes_a_part_of_the_name(self):
+        money = self.run_program("learn", "Money")
+        self.assertIn("calculates money: Who rounds", money)
+        self.assertIn("idempotency key", self.run_program("learn", "deletes"))
+        both = self.run_program("learn", "data")
+        self.assertIn("writes or deletes data: ", both)
+        self.assertIn("changes the database schema: ", both)
+        unknown = self.run_program("learn", "coffee", code=1)
+        self.assertIn("coffee", unknown)
+        self.assertIn("calculates money", unknown)
 
 
 if __name__ == "__main__":

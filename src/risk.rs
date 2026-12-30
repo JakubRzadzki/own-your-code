@@ -29,7 +29,7 @@ const COMMENT: &str = r#"^\s*(#[^\[!]|#\s*$|//|/\*|\*\s|--\s|<!--)"#;
 
 /// What to ask about each label where no agent is around to ask about the code itself. The riskiest
 /// comes first: what decides about all the others, what cannot be undone, and what lets others in.
-const QUESTIONS: [(&str, &str); 13] = [
+pub const QUESTIONS: [(&str, &str); 13] = [
     ("changes what own-your-code checks", "Which code will no longer pause?"),
     (WRITES_DATA, "What is in there if this runs twice, or stops halfway?"),
     (

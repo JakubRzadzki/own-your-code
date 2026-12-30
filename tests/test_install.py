@@ -739,6 +739,7 @@ class InstallTest(unittest.TestCase):
         files = {path.relative_to(repository).as_posix() for path in repository.rglob("*.*")}
         folders = {".claude", ".kiro", ".agents"}
         skills = {f"{folder}/skills/{skill}/SKILL.md" for folder in folders for skill in SKILLS}
+        skills |= {f"{folder}/skills/explain-back/failures.md" for folder in folders}
         self.assertEqual(files, folders | skills)
         self.assertEqual(self.content(), {})
         self.assertIn(

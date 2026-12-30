@@ -10,6 +10,7 @@ mod files;
 mod github;
 mod install;
 mod json_file;
+mod learn;
 mod look;
 mod menu;
 mod packages;
@@ -82,6 +83,11 @@ enum Command {
     Debt,
     /// Show which kinds of risk you missed, explained and skipped in the last 90 days
     Stats,
+    /// Show how risky code fails and what prevents it, with something that really happened
+    Learn {
+        /// The kind of risk, or a part of its name, like "money". Without it, all kinds are listed
+        kind: Vec<String>,
+    },
     /// List what comes back for a review today, or write down how one of them went
     Review {
         /// The answer to this item was right: ask again in 14 days, then in 60, then close it
@@ -159,6 +165,7 @@ fn main() {
         Some(Command::History) => reminder::history(dir),
         Some(Command::Debt) => debt::debt(dir),
         Some(Command::Stats) => stats::stats(dir),
+        Some(Command::Learn { kind }) => learn::learn(&kind.join(" "), dir),
         Some(Command::Review { right, wrong, gone }) => {
             let answers = [(right, Answer::Right), (wrong, Answer::Wrong), (gone, Answer::Gone)];
             match answers.into_iter().find_map(|(number, answer)| Some((number?, answer))) {

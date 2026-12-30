@@ -102,6 +102,25 @@ What you got wrong in `explain-back` comes back: after 3 days the `understanding
 
 Strict relies on honesty. The agent is told to run `own-your-code explained` only after you answered, but nothing can force it to.
 
+## How risky code fails
+
+`own-your-code learn` is a table of mistakes. For each kind of risk it shows what goes wrong, what prevents it, how you test it, and something that really happened, with the sources.
+
+```text
+own-your-code learn money
+
+calculates money: Who rounds, when, and in which currency?
+
+  An amount is split, and one cent gets lost
+    Prevent it  A fixed rule for who gets the rest
+                https://martinfowler.com/eaaCatalog/money.html
+    Test it     Split 100.00 into three parts. Together they must be 100.00
+                again
+...
+```
+
+Without a name it lists all 14 kinds, and begins with those that you missed most. You can also [read all of it on GitHub](plugin/skills/explain-back/failures.md).
+
 ## Commands
 
 ```text
@@ -117,6 +136,7 @@ own-your-code review [--right 3 | --wrong 3]                  list what comes ba
 own-your-code missed --at "refunds.py refund()" "a retry pays the user twice"
                                                               write down a wrong answer, so that it comes back in 3 days
 own-your-code stats                                           which kinds of risk you missed most in the last 90 days
+own-your-code learn [money]                                   how risky code fails, and what prevents it
 own-your-code uninstall [--agent kiro]
 own-your-code explained                                       strict: the paused code was explained
 own-your-code skip "hotfix, I will go through it on Monday"   strict: commit without explaining

@@ -405,6 +405,24 @@ fn one_line(text: &str) -> String {
     truncate_str(text, Term::stderr().size().1.into(), "...").into_owned()
 }
 
+/// Breaks a long text into lines that are easy to read, with `indent` spaces before all but the
+/// first.
+pub fn wrap(text: &str, indent: usize) -> String {
+    let width = usize::from(Term::stdout().size().1).min(100);
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line)
+                if indent + measure_text_width(line) + 1 + measure_text_width(word) <= width =>
+            {
+                *line += &format!(" {word}");
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines.join(&format!("\n{}", " ".repeat(indent)))
+}
+
 fn is_open(state: &ThemeState) -> bool {
     matches!(state, ThemeState::Active | ThemeState::Error(_))
 }
