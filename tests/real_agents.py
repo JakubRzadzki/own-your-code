@@ -1,4 +1,4 @@
-"""Real agents, fake model: is a risky commit really paused in each program?
+"""Real agents, fake model: is a risky commit or push really paused in each program?
 
 The other tests show that our program answers the way the documentation says. This one starts the
 agents themselves. A small local server plays the model and asks for the commands in CASES one
@@ -29,12 +29,14 @@ COMMIT = "git add . && git commit -m 'risky żółw'"
 if os.name == "nt":
     COMMIT = COMMIT.replace("&&", ";")  # Windows PowerShell 5.1 has no &&
 
-# case: the commands of the model, how many of them are paused, is there a commit at the end
+# case: the commands of the model, how many of them are paused, does the risky commit arrive
 CASES = {
     "remind": ([COMMIT, COMMIT], 1, True),
     "strict": ([COMMIT, COMMIT], 2, False),
     "explained": ([COMMIT, f"{US} explained", COMMIT], 1, True),
     "skip": ([COMMIT, f'{US} skip "hotfix, później"', COMMIT], 1, True),
+    # Here the risky commit is there already, from a merged branch, and has to arrive on a server.
+    "push": (["git push", "git push"], 1, True),
     # Somebody deleted the program, but the hook is still there. It must not block anything.
     "deleted": ([COMMIT], 0, True),
 }
@@ -224,7 +226,7 @@ def run(command, folder, env, **options):
 
 def check(agent, case, address):
     """Returns what is wrong, or None."""
-    FakeModel.commands, pauses, committed = CASES[case]
+    FakeModel.commands, pauses, arrives = CASES[case]
     FakeModel.heard = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         home, repo = Path(folder, "Jan Żak"), Path(folder, "moje repo")
@@ -240,6 +242,13 @@ def check(agent, case, address):
                      ["config", "commit.gpgsign", "false"], ["commit", "-q", "--allow-empty", "-m", "start"]):
             run(["git", *step], repo, env).check_returncode()
         (repo / "job.py").write_text('db.execute("DELETE FROM users")\n', "utf-8")
+        target = repo
+        if case == "push":
+            target = Path(folder, "server.git")
+            for step in (["init", "-q", "--bare", str(target)], ["remote", "add", "origin", str(target)],
+                         ["push", "-q", "-u", "origin", "HEAD"], ["checkout", "-q", "-b", "agent"], ["add", "."],
+                         ["commit", "-q", "-m", "risky"], ["checkout", "-q", "-"], ["merge", "-q", "agent"]):
+                run(["git", *step], repo, env).check_returncode()
 
         mode = "strict" if case in ("strict", "explained", "skip") else "remind"
         installed = run([PROGRAM, "install", "--agent", agent, "--mode", mode, "--yes"], repo, env)
@@ -253,8 +262,8 @@ def check(agent, case, address):
         paused = sum("own-your-code" in text and "job.py:1" in text for text in FakeModel.heard)
         if paused != pauses:
             problems.append(f"paused {paused} times, expected {pauses}")
-        if ("risky" in run(["git", "log", "--format=%s"], repo, env).stdout) != committed:
-            problems.append("no commit" if committed else "there is a commit")
+        if ("risky" in run(["git", "log", "--format=%s"], target, env).stdout) != arrives:
+            problems.append("no commit" if arrives else "there is a commit")
         if case == "skip":
             debt = repo / ".understanding/debt.md"
             if not debt.exists() or "hotfix, później" not in debt.read_text("utf-8"):

@@ -177,7 +177,7 @@ pub static AGENTS: [Agent; 7] = [
         hook: Hook::Entry {
             path: "hooks.json",
             json: r#"{"version": 1, "hooks": {"beforeShellExecution": [
-                {"command": "COMMAND", "matcher": "commit", "timeout": 15}
+                {"command": "COMMAND", "matcher": "commit|push", "timeout": 15}
             ]}}"#,
         },
         command: SH,

@@ -65,11 +65,11 @@ agent   1. Wrong. dedupe() only cleans the input. The append writes the same day
 
 Name a skill in the conversation, or type `/own-your-code:explain-back` in Claude Code.
 
-There is also a **commit reminder**. When an agent is about to commit code that writes data, joins tables, handles money, access or secrets, weakens a test, adds a package or trusts what comes from outside, the commit is paused and the agent asks whether you want to go through it first.
+There is also a **commit reminder**. When an agent is about to commit code that writes data, joins tables, handles money, access or secrets, weakens a test, adds a package or trusts what comes from outside, the commit is paused and the agent asks whether you want to go through it first. `git push` is paused for the same reasons, if it sends code that no commit was paused for, like a merged branch of an agent in the cloud.
 
-| Mode | What happens to a risky commit |
+| Mode | What happens to a risky commit or push |
 |---|---|
-| `remind` | It is paused once. Run the same commit again and it goes through |
+| `remind` | It is paused once. Run the same command again and it goes through |
 | `strict` | It stays paused until you explained the code, or said why not. The reason goes to `.understanding/debt.md` |
 | `quiet` | Nothing. You only have the skills |
 
@@ -178,12 +178,13 @@ Add `.own-your-code.json` to the repository. Everything in it is optional.
 
 `mode` replaces your own mode in this repository. `high`, `ignore` and `patterns` change what counts as risky. `off` switches off a kind of risk, with the name that `check` prints: in a shop, prices are everywhere, so there it can help to mark only the important folders as `high`. `notes` gives the agent facts for better questions.
 
-The settings count once they are committed. Otherwise an agent could switch the reminder off and then commit anything. For the same reason, a commit that changes them is paused too. To try them out before that, run `own-your-code check`: it uses the file on your disk, and tells you when something in it is wrong. Only `check --base main` uses the settings of `main`, so that a pull request cannot switch off its own check.
+The settings count once they are committed. Otherwise an agent could switch the reminder off and then commit anything. For the same reason, a commit that changes them is paused too, and `git push` keeps to the old ones until you have seen what a merged branch changes in them. To try them out before that, run `own-your-code check`: it uses the file on your disk, and tells you when something in it is wrong. Only `check --base main` uses the settings of `main`, so that a pull request cannot switch off its own check.
 
 ## Limits
 
 - The reminder recognises risky code by patterns. It misses some and sometimes flags harmless lines. [Tell me about both](https://github.com/JakubRzadzki/own-your-code/issues/new/choose), so that the next version gets them right.
 - It looks just before a command runs, so it cannot see a file that the same command writes and commits.
+- The first push of a new repository goes through, because there is nothing to compare it with.
 - If the reminder itself breaks, the commit goes through. It must never stop you from working.
 - Nothing here can prove that you understood something. An agent can also ignore a skill, and you can skip every question.
 - The reminder is tested with the real Claude Code, Copilot CLI, Codex and Gemini CLI, on Linux, macOS and Windows, again every week. For Kiro, Cursor and Copilot in VS Code it only follows their documentation.

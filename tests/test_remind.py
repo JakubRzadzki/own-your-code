@@ -1211,6 +1211,247 @@ class RemindTest(unittest.TestCase):
         self.assertEqual(invalid.returncode, 1)
         self.assertIn('unknown key "ignored"', invalid.stderr)
 
+    # git push
+
+    def add_server(self):
+        """A server that has everything up to now, and a branch called main."""
+        server = self.home / "server.git"
+        self.git("init", "-q", "--bare", str(server))
+        self.git("checkout", "-q", "-B", "main")
+        self.git("remote", "add", "origin", str(server))
+        self.git("push", "-q", "-u", "origin", "main")
+
+    def add_branch(self, files, name="agent"):
+        """A branch that nobody here has looked at, for example of an agent in the cloud."""
+        self.git("checkout", "-q", "-b", name)
+        self.commit(files)
+        self.git("checkout", "-q", "-")
+
+    def test_a_push_pauses_for_a_merged_branch(self):
+        self.add_server()
+        self.add_branch({"job.py": RISKY})
+        self.git("merge", "-q", "--no-ff", "--no-edit", "agent")
+        first = self.hook("git push")
+        self.assertEqual(first.returncode, 2)
+        self.assertIn("paused this push once", first.stderr)
+        self.assertIn("- job.py:1 writes or deletes data\n", first.stderr)
+        self.assertNotIn("commit", first.stderr)
+        self.assertEqual(self.hook("git push").returncode, 0)
+
+    def test_strict_a_push_waits_until_it_is_explained(self):
+        self.set_mode("strict")
+        self.add_server()
+        self.add_branch({"job.py": RISKY})
+        self.git("merge", "-q", "agent")
+        for _ in range(2):
+            result = self.hook("git push")
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("this push stays paused", result.stderr)
+        self.run_program([PROGRAM, "explained"])
+        self.assertEqual(self.hook("git push").returncode, 0)
+
+    def test_what_paused_a_commit_does_not_pause_the_push(self):
+        self.commit({
+            "requirements.txt": "flask\n",
+            "tests/test_a.py": "assert a()\nassert b()\n",
+            "tests/test_b.py": "def test_b():\n    assert b()\n",
+        })
+        self.add_server()
+        changes = [
+            {"job.py": RISKY, "auth.py": "check_permission(user)\n"},
+            {"users.sql": "UPDATE users\nSET active = false;\n"},
+            {"requirements.txt": "flask\nrich\n"},
+            {"tests/test_a.py": "assert b()\n"},
+            {"tests/test_b.py": "@pytest.mark.skip\ndef test_b():\n    assert b()\n"},
+        ]
+        for files in changes:
+            for path, text in files.items():
+                self.write(path, text)
+            self.assertEqual(self.hook().returncode, 2)
+            self.git("add", ".")
+            self.git("commit", "-qm", "x")
+        # Now all of these lines have other numbers.
+        moved = {path: "\n" * 3 + (self.repo / path).read_text("utf-8")
+                 for path in ("job.py", "users.sql", "requirements.txt", "tests/test_b.py")}
+        self.commit(moved)
+        result = self.hook("git push")
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.add_branch({"tests/test_a.py": "", "tests/test_b.py": "def test_b():\n    b()\n"})
+        self.git("merge", "-q", "agent")
+        message = self.hook("git push").stderr
+        self.assertIn("- tests/test_a.py:2 weakens a test\n", message)
+        self.assertNotIn("test_b.py", message)
+
+    def test_a_push_looks_at_the_branches_that_it_names(self):
+        self.add_server()
+        self.add_branch({"job.py": RISKY})
+        self.add_branch({"notes.py": "x = 1\n"}, "harmless")
+        for command in (
+            "git push", "git push origin main", "git push origin harmless HEAD", "git push origin -o agent main",
+        ):
+            self.assertEqual(self.hook(command).returncode, 0, command)
+        for command in (
+            "git push origin agent",
+            "git push -u origin main +agent:refs/heads/other",
+            "git push -o ci.skip origin agent --tags",
+            "git checkout agent && git push",
+            "git switch agent && git push origin HEAD:main",
+            "git checkout -b new && git push origin new agent",
+        ):
+            self.assertIn("job.py:1", self.hook(command).stderr, command)
+            (self.repo / ".git/own-your-code-seen").unlink()
+
+    def test_a_push_of_a_branch_that_does_not_exist_yet(self):
+        self.add_server()
+        self.commit({"job.py": RISKY})
+        for command in (
+            "git checkout -b new && git push -u origin new",
+            'git push origin "$(git branch --show-current)"',
+            "git push origin $BRANCH",
+        ):
+            self.assertIn("job.py:1", self.hook(command).stderr, command)
+            (self.repo / ".git/own-your-code-seen").unlink()
+
+    def test_a_push_compares_with_the_right_branch_of_the_server(self):
+        self.add_server()
+        self.git("checkout", "-q", "-b", "release")
+        self.commit({"old.py": RISKY})
+        self.git("push", "-q", "-u", "origin", "release")
+        # From now on a branch goes to one with its own name, wherever it began.
+        self.git("config", "push.default", "current")
+        self.git("checkout", "-q", "-b", "fix", "origin/release")
+        self.commit({"notes.py": "x = 1\n"})
+        self.assertEqual(self.hook("git push").stderr, "")
+        self.commit({"job.py": RISKY})
+        self.git("push", "-q")
+        self.commit({"notes.py": "x = 2\n"})
+        self.assertEqual(self.hook("git push").stderr, "")
+
+    def test_a_push_without_code_passes(self):
+        self.add_server()
+        self.write("job.py", RISKY)
+        self.git("add", ".")
+        self.assertEqual(self.hook("git push").returncode, 0)  # that stays here
+        self.git("commit", "-qm", "x")
+        for command in (
+            "git push --tags",
+            "git push origin --tags",
+            "git push --delete origin old",
+            "git push -d origin old",
+            "git push origin :old",
+            "git push --dry-run",
+            "git push -n origin main",
+            "git push --help",
+            "git stash push",
+            "docker push app",
+            'git log -m "git push"',
+        ):
+            self.assertEqual(self.hook(command).returncode, 0, command)
+        self.assertEqual(self.hook("git push --follow-tags").returncode, 2)
+
+    def test_a_commit_and_a_push_in_one_command(self):
+        self.commit({"requirements.txt": "flask==3.0\n"})
+        self.add_server()
+        self.add_branch({"requirements.txt": "flask==3.0\nrich\n", "job.py": RISKY})
+        self.git("merge", "-q", "agent")
+        self.write("requirements.txt", "flask==3.1\nrich\n")
+        self.write("other.py", RISKY)
+        message = self.hook("git add . && git commit -m x && git push").stderr
+        self.assertIn("paused this push once", message)
+        places = re.findall(r"^- (\S+)", message, re.MULTILINE)
+        self.assertEqual(sorted(places), ["job.py:1", "other.py:1", "requirements.txt:2"])
+        self.assertEqual(self.hook("git add . && git commit -m x && git push").returncode, 0)
+
+    def test_a_merge_and_a_push_in_one_command(self):
+        self.add_server()
+        self.add_branch({"job.py": RISKY})
+        self.git("push", "-q", "-u", "origin", "agent")
+        self.commit({"auth.py": "check_permission(user)\n"})  # the branch is older than this
+        self.git("push", "-q")
+        self.git("checkout", "-q", "agent")
+        self.assertEqual(self.hook("git push").returncode, 0)
+        for command in (
+            "git checkout main && git merge agent && git push",
+            'git switch main && git merge --no-ff -m "Merge it" origin/agent && git push origin main',
+            "git checkout main; git cherry-pick agent; git push",
+        ):
+            message = self.hook(command).stderr
+            self.assertIn("job.py:1", message, command)
+            self.assertNotIn("auth.py", message)
+            (self.repo / ".git/own-your-code-seen").unlink()
+
+    def test_what_the_main_branch_has_already_does_not_pause_a_push(self):
+        self.commit({"requirements.txt": "flask\n"})
+        self.add_server()
+        self.git("checkout", "-q", "-b", "feature")
+        self.git("push", "-q", "-u", "origin", "feature")
+        self.git("checkout", "-q", "main")
+        self.commit({
+            "of_a_colleague.py": RISKY,
+            "requirements.txt": "flask\nrich\n",
+            ".own-your-code.json": '{"high": ["pay/*"]}\n',
+        })
+        self.git("push", "-q")
+        self.git("checkout", "-q", "feature")
+        self.commit({"mine.py": "x = 1\n"})
+        self.git("merge", "-q", "--no-edit", "origin/main")
+        self.assertEqual(self.hook("git push").stderr, "")
+        self.commit({"pay/tax.py": "tax = 23\n"})
+        self.assertIn("- pay/tax.py:1 ", self.hook("git push").stderr)
+
+    def test_the_first_push_of_a_branch(self):
+        self.commit({"old.py": RISKY})
+        self.add_server()
+        self.git("checkout", "-q", "-b", "feature")
+        self.commit({"job.py": RISKY})
+        message = self.hook("git push -u origin feature").stderr
+        self.assertIn("job.py:1", message)
+        self.assertNotIn("old.py", message)
+
+    def test_a_push_passes_without_anything_to_compare(self):
+        self.commit({"job.py": RISKY})
+        self.assertEqual(self.hook("git push").returncode, 0)
+        self.git("remote", "add", "origin", str(self.home / "server.git"))
+        self.assertEqual(self.hook("git push -u origin main").returncode, 0)
+
+    def test_settings_of_a_merged_branch_do_not_count_for_its_push(self):
+        self.add_server()
+        self.add_branch({".own-your-code.json": '{"mode": "quiet"}', "job.py": RISKY})
+        self.git("merge", "-q", "agent")
+        message = self.hook("git push").stderr
+        self.assertIn("- job.py:1 ", message)
+        self.assertIn("- .own-your-code.json:1 changes what own-your-code checks", message)
+
+    def test_the_settings_of_the_server_count_until_new_ones_are_seen(self):
+        self.add_server()
+        self.add_branch({".own-your-code.json": '{"mode": "quiet"}', "pay/tax.py": "tax = 23\n"})
+        self.commit({".own-your-code.json": '{"high": ["pay/*"]}'})
+        self.git("push", "-q")
+        self.git("checkout", "-q", "agent")
+        message = self.hook("git checkout main && git merge agent && git push").stderr
+        self.assertIn("- pay/tax.py:1 ", message)
+
+    def test_settings_count_for_a_push_after_their_commit_was_paused(self):
+        self.add_server()
+        self.write(".own-your-code.json", '{\n\n"ignore": ["generated/*"]}\n')
+        self.assertEqual(self.hook().returncode, 2)
+        self.git("add", ".")
+        self.git("commit", "-qm", "settings")
+        self.commit({"generated/job.py": RISKY})
+        self.assertEqual(self.hook("git push").stderr, "")
+
+    def test_a_push_knows_what_was_paused_in_a_worktree(self):
+        self.add_server()
+        folder = self.home / "worktree"
+        self.git("worktree", "add", "-q", "-b", "agent", str(folder))
+        (folder / "job.py").write_text(RISKY, "utf-8")
+        self.assertEqual(self.hook(cwd=folder).returncode, 2)
+        self.assertEqual(self.hook(cwd=folder).returncode, 0)
+        self.git("-C", str(folder), "add", ".")
+        self.git("-C", str(folder), "commit", "-qm", "job")
+        self.git("merge", "-q", "agent")
+        self.assertEqual(self.hook("git push").stderr, "")
+
     # Compare with another branch
 
     def places(self, *arguments, **options):

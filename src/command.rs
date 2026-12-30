@@ -1,4 +1,4 @@
-//! Reads a shell command before it runs: does it commit something, in which folder, and what?
+//! Reads a shell command before it runs: does it commit or push something, in which folder, and what?
 //!
 //! It takes the command apart like a shell, because "git commit" in a search, in a message or in a
 //! file that is being written is not a commit. It knows as much of sh and PowerShell as agents use.
@@ -13,7 +13,8 @@ use crate::risk::pattern;
 /// Everything in the repository, in the language of git.
 const EVERYTHING: &str = ":/";
 
-/// What a command is about to commit, besides what is staged already.
+/// What a command is about to commit, besides what is staged already, and to push.
+#[derive(Default)]
 pub struct Commit {
     /// Where git runs. The paths in `added` start here.
     pub folder: PathBuf,
@@ -23,10 +24,15 @@ pub struct Commit {
     pub takes_tracked: bool,
     /// `own-your-code explained && git commit ...` in one go. We see it before any of it runs.
     pub is_answered: bool,
+    /// The branches that it pushes. Without a commit, that is all it does.
+    pub pushed: Vec<String>,
+    pub is_push_only: bool,
+    /// The branches that it merges first, as in `git merge feature && git push`.
+    pub merged: Vec<String>,
 }
 
 impl Commit {
-    /// None if the command commits nothing. `start` is the folder in which it begins.
+    /// None if the command commits and pushes nothing. `start` is the folder in which it begins.
     /// Several commits in one command count as one, because the agent asks only once.
     pub fn read(command: &str, start: &Path) -> Option<Commit> {
         let mut folder = start.to_path_buf();
@@ -35,6 +41,10 @@ impl Commit {
         let mut takes_tracked = false;
         let mut is_answered = false;
         let mut is_new = false;
+        let mut is_push_only = true;
+        let mut branch = "HEAD".to_string(); // the one that we are on
+        let mut merged = Vec::new();
+        let mut pushed = Vec::new();
         let mut commit = None;
 
         for mut words in commands_in(command) {
@@ -56,7 +66,26 @@ impl Commit {
                         "commit" if words.iter().any(|word| is_harmless(word)) => continue,
                         "commit" => {
                             commit.get_or_insert((place.clone(), is_answered));
+                            is_push_only = false;
                             read_commit(&words[2..])
+                        }
+                        "push" => {
+                            let branches = read_push(&words[2..], &branch);
+                            if !branches.is_empty() {
+                                commit.get_or_insert((place.clone(), is_answered));
+                                pushed.extend(branches);
+                            }
+                            continue;
+                        }
+                        "checkout" | "switch" => {
+                            if let [name] = &without_options(&words[2..])[..] {
+                                branch = name.clone();
+                            }
+                            continue;
+                        }
+                        "merge" | "cherry-pick" => {
+                            merged.extend(without_options(&words[2..]));
+                            continue;
                         }
                         "init" | "clone" | "worktree" => {
                             is_new = true;
@@ -93,7 +122,8 @@ impl Commit {
                 place.join(path_from(&path)).display().to_string()
             }
         });
-        Some(Commit { added: added.collect(), folder, takes_tracked, is_answered })
+        let added = added.collect();
+        Some(Commit { folder, added, takes_tracked, is_answered, pushed, is_push_only, merged })
     }
 }
 
@@ -114,10 +144,40 @@ fn read_commit(words: &[String]) -> (Vec<String>, bool) {
     // -a, also as part of -am. What follows m, F, C... in the same word is a value.
     let takes_all = pattern("^-(-all$|[^-mFCctSu]*a)");
     // After these the next word is a value, for example a message.
-    let has_value = pattern(
-        "^-([^-mFCctSu]*[mFCct]|-(message|file|author|date|template|trailer|cleanup|fixup|squash\
-         |reuse-message|reedit-message))$",
-    );
+    let has_value = "^-([^-mFCctSu]*[mFCct]|-(message|file|author|date|template|trailer|cleanup\
+                     |fixup|squash|reuse-message|reedit-message))$";
+    let others = without_values(words, has_value);
+    let is_all = others.iter().any(|word| takes_all.is_match(word));
+    (without_options(&others), is_all)
+}
+
+/// Reads the words after `git push`: which branches does it push? `current` is the one we are on.
+fn read_push(words: &[String], current: &str) -> Vec<String> {
+    let words = without_values(words, "^(-o|--(push-option|repo|receive-pack|exec))$");
+    let has = |options: &[&str]| words.iter().any(|word| options.contains(&word.as_str()));
+    if words.iter().any(|word| is_harmless(word)) || has(&["-n", "-d", "--delete"]) {
+        return Vec::new();
+    }
+    let names = without_options(&words);
+    // The first name is the server.
+    let Some(names) = names.get(1..).filter(|names| !names.is_empty()) else {
+        // Tags alone are only new names for old commits.
+        return if has(&["--tags"]) { Vec::new() } else { vec![current.to_string()] };
+    };
+    // "main", "main:release" or "+main". And ":old" deletes a branch.
+    let sources = names.iter().filter_map(|name| name.trim_start_matches('+').split(':').next());
+    let sources = sources.filter(|source| !source.is_empty());
+    sources.map(|source| if source == "HEAD" { current } else { source }.to_string()).collect()
+}
+
+/// With one of these options, `git commit` commits nothing, and `git push` pushes nothing.
+fn is_harmless(option: &str) -> bool {
+    ["-h", "--help", "--dry-run"].contains(&option)
+}
+
+/// Leaves out the words that follow certain options, because they are their values.
+fn without_values(words: &[String], has_value: &str) -> Vec<String> {
+    let has_value = pattern(has_value);
     let mut others = Vec::new();
     let mut is_value = false;
     for word in words {
@@ -126,13 +186,7 @@ fn read_commit(words: &[String]) -> (Vec<String>, bool) {
         }
         is_value = !is_value && has_value.is_match(word);
     }
-    let is_all = others.iter().any(|word| takes_all.is_match(word));
-    (without_options(&others), is_all)
-}
-
-/// With one of these options, `git commit` commits nothing.
-fn is_harmless(option: &str) -> bool {
-    ["-h", "--help", "--dry-run"].contains(&option)
+    others
 }
 
 fn without_options(words: &[String]) -> Vec<String> {

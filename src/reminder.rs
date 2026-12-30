@@ -1,5 +1,5 @@
 //! The reminder: called before every shell command of an agent, or by git before a commit.
-//! Whatever goes wrong here, the commit goes through.
+//! Whatever goes wrong here, the commit or push goes through.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
@@ -9,7 +9,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
-use std::{panic, thread};
+use std::{iter, panic, thread};
 
 use chrono::{Days, Local, NaiveDate};
 use serde_json::{Value, json};
@@ -39,7 +39,7 @@ const PROGRAM: &str = "~/.own-your-code/bin/own-your-code";
 /// In cmd.exe on Windows (used by Kiro), `~` does not expand.
 const CMD_PROGRAM: &str = r"%USERPROFILE%\.own-your-code\bin\own-your-code.exe";
 
-/// A commit that has to wait.
+/// A commit or a push that has to wait.
 struct Pause {
     /// Why, for the user.
     reason: String,
@@ -194,7 +194,7 @@ fn check_in_time(payload: Option<Value>) -> Option<Pause> {
 fn before_agent_command(payload: &Value, git: &Git) -> Option<Pause> {
     let command = command_from(payload);
     // Almost every command ends here, so nothing slow may come before this.
-    if !command.contains("commit") {
+    if !command.contains("commit") && !command.contains("push") {
         return None;
     }
     let folder = folder_from(payload);
@@ -202,36 +202,40 @@ fn before_agent_command(payload: &Value, git: &Git) -> Option<Pause> {
     let repo = Repository::at(&commit.folder, git)?;
     let (mode, risks) = check(&repo, &commit, git)?;
 
+    let step = if commit.pushed.is_empty() { "commit" } else { "push" };
     let (reason, task) = if mode == Mode::Strict {
         // From another folder, pass -C so the command works in sh, PowerShell and cmd.exe alike.
         let is_there = Repository::at(&folder, git).is_some_and(|other| other.root == repo.root);
         let program = program_for(payload);
         let at = if is_there { String::new() } else { format!(" -C {}", quote_path(&repo.root)) };
         (
-            "this commit stays paused, because it contains high-risk code that nobody has \
-             explained yet",
+            format!(
+                "this {step} stays paused, because it contains high-risk code that nobody has \
+                 explained yet"
+            ),
             format!(
                 "Running it again does not help. Stop and ask the user: go through it with the \
-                 explain-back skill (\"quick\" if they are short on time), or commit without \
+                 explain-back skill (\"quick\" if they are short on time), or {step} without \
                  explaining it, and why? Do not decide for them.\n\
                  When they have explained these parts, now or earlier in this conversation, run:\n\
                  {program}{at} explained\n\
-                 When they want to commit without explaining, run this with their reason:\n\
+                 When they want to {step} without explaining, run this with their reason:\n\
                  {program}{at} skip \"their reason\"\n\
-                 Then commit again. Use these commands only after the user has answered, never on \
-                 your own initiative. If nobody is there to answer, leave the commit undone and \
+                 Then {step} again. Use these commands only after the user has answered, never on \
+                 your own initiative. If nobody is there to answer, leave the {step} undone and \
                  list these places in your summary."
             ),
         )
     } else {
         (
-            "paused this commit once, because it contains high-risk code",
-            "If the user already explained these parts in this conversation, run the same command \
-             again. Otherwise stop and ask them: go through it with the explain-back skill \
-             (\"quick\" if they are short on time), or commit as is? Do not decide for them. \
-             If they choose to commit, run the same command again; it will go through. \
-             If nobody is there to answer, run it again and list these places in your summary."
-                .to_string(),
+            format!("paused this {step} once, because it contains high-risk code"),
+            format!(
+                "If the user already explained these parts in this conversation, run the same \
+                 command again. Otherwise stop and ask them: go through it with the explain-back \
+                 skill (\"quick\" if they are short on time), or {step} as is? Do not decide for \
+                 them. If they choose to {step}, run the same command again; it will go through. \
+                 If nobody is there to answer, run it again and list these places in your summary."
+            ),
         )
     };
     let reason = format!("own-your-code: {reason}:\n{}", list(&risks.places));
@@ -260,8 +264,7 @@ fn quote_path(path: &Path) -> String {
 
 fn before_git_commit(git: &Git) -> Option<Pause> {
     let repo = Repository::at(Path::new("."), git)?;
-    let folder = repo.root.clone();
-    let commit = Commit { folder, added: Vec::new(), takes_tracked: false, is_answered: false };
+    let commit = Commit { folder: repo.root.clone(), ..Commit::default() };
     let (mode, risks) = check(&repo, &commit, git)?;
 
     let task = if mode == Mode::Strict {
@@ -392,7 +395,8 @@ impl Git {
 /// show up in git status.
 struct Repository {
     root: PathBuf,
-    /// The risky lines that were reported (remind) or explained (strict).
+    /// The risky lines that were reported (remind) or explained (strict). All worktrees share it,
+    /// because what is committed in one of them can be pushed from another.
     seen: PathBuf,
     /// What the last pause in strict mode was about.
     paused: PathBuf,
@@ -401,11 +405,11 @@ struct Repository {
 impl Repository {
     /// None if there is no repository in this folder, or no git.
     fn at(folder: &Path, git: &Git) -> Option<Repository> {
-        let question = "rev-parse --show-toplevel --git-path own-your-code-seen \
-                        --git-path own-your-code-paused";
+        let question = "rev-parse --show-toplevel --git-common-dir --git-path own-your-code-paused";
         let answer = git.run(folder, question, &[])?;
         let mut paths = answer.lines().map(|path| folder.join(path));
-        Some(Repository { root: paths.next()?, seen: paths.next()?, paused: paths.next()? })
+        let (root, shared) = (paths.next()?, paths.next()?);
+        Some(Repository { root, seen: shared.join("own-your-code-seen"), paused: paths.next()? })
     }
 }
 
@@ -420,16 +424,34 @@ pub fn committed_settings(root: &Path, commit: &str, git: &Git) -> Option<Value>
     serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
-/// Decides if the commit has to wait, and remembers that. Returns the mode and the risky places.
+/// Decides if the commit or push has to wait, and remembers that. Returns the mode and the risky
+/// places.
 fn check(repo: &Repository, commit: &Commit, git: &Git) -> Option<(Mode, Risks)> {
-    let settings = committed_settings(&repo.root, "HEAD", git)?;
+    let seen: HashSet<_> = read(&repo.seen).ok()?.split_whitespace().map(String::from).collect();
+    let pushes = Push::read(repo, commit, git);
+    // A merged branch can bring its own settings. Until somebody has seen them, those of the server
+    // count.
+    let new_settings = pushes.iter().find(|push| push.has_new_settings(&seen));
+    let version = new_settings.map_or("HEAD", |push| &push.base);
+    let settings = committed_settings(&repo.root, version, git)?;
     let own_mode = Config::load().unwrap_or_default().mode;
     let mode = settings["mode"].as_str().and_then(Mode::from_name).unwrap_or(own_mode);
     if mode == Mode::Quiet {
         return None;
     }
 
-    let risks = Risks::find(repo, commit, &Rules::new(&settings), git)?;
+    let rules = Rules::new(&settings);
+    let mut risky = Vec::new();
+    if !commit.is_push_only {
+        risky = risky_lines_of(repo, commit, &rules, git)?;
+    }
+    for push in pushes {
+        let mut lines = find_risky_lines(push.lines, &push.merged, repo, &rules, git);
+        // After more commits, the line of a weaker test has another number. So here its text counts.
+        lines.retain(|(line, label)| label != WEAKENS_TEST || !seen.contains(&line.hash()));
+        risky.extend(lines);
+    }
+    let risks = Risks::new(risky, seen);
     if risks.hashes.is_empty() {
         return None;
     }
@@ -471,31 +493,34 @@ fn questions(places: &[(String, String)]) -> String {
 /// Risky lines that nobody has seen yet.
 #[derive(Default)]
 struct Risks {
-    /// One for every line.
+    /// What makes the lines seen.
     hashes: Vec<String>,
     /// One for every file and label, as ("jobs/load.py:12", "writes or deletes data").
     places: Vec<(String, String)>,
 }
 
 impl Risks {
-    fn find(repo: &Repository, commit: &Commit, rules: &Rules, git: &Git) -> Option<Risks> {
-        let risky = risky_lines_of(repo, commit, rules, git)?;
-        let seen = read(&repo.seen).ok()?;
-        let mut seen: HashSet<String> = seen.split_whitespace().map(String::from).collect();
+    fn new(risky: Vec<(Line, String)>, mut seen: HashSet<String>) -> Risks {
         let mut risks = Risks::default();
         let mut listed = HashSet::new();
         for (line, label) in risky {
-            let kind = if line.is_added { '+' } else { '-' };
-            let hash = hash(format!("{kind}\0{}\0{}", line.path, line.text.trim()).as_bytes());
-            if !seen.insert(hash.clone()) {
+            let mut hashes = vec![line.hash()];
+            let mut file = line.path.as_str();
+            if label == WEAKENS_TEST {
+                // The next "@pytest.mark.skip" in this file turns off another test. Only the number
+                // shows that.
+                hashes.insert(0, hash(format!("{} {}", line.number, hashes[0]).as_bytes()));
+                file = ""; // one place for all of them
+            }
+            if !seen.insert(hashes[0].clone()) {
                 continue;
             }
-            risks.hashes.push(hash);
-            if listed.insert((line.path.clone(), label.clone())) {
+            risks.hashes.extend(hashes);
+            if listed.insert((file.to_string(), label.clone())) {
                 risks.places.push((format!("{}:{}", line.path, line.number), label));
             }
         }
-        Some(risks)
+        risks
     }
 
     /// The first line of the file holds the hashes, every other line one place and its label.
@@ -532,13 +557,85 @@ fn risky_lines_of(
 
 /// The same for everything that HEAD has and `base` has not, like in a pull request.
 fn risky_lines_since(base: &str, repo: &Repository, git: &Git) -> Option<Vec<(Line, String)>> {
-    // The commit where the two branches parted, because what came after that in `base` is not ours.
-    let fork = git.run(&repo.root, "merge-base", &[base.to_string(), "HEAD".to_string()])?;
-    let fork = fork.trim();
+    // What came after that in `base` is not ours.
+    let fork = fork_of(base, "HEAD", repo, git)?;
     // Not with the settings of HEAD. Otherwise a pull request could switch off its own check.
     let rules = Rules::new(&committed_settings(&repo.root, base, git).unwrap_or_default());
     let lines = diff(&repo.root, &format!("{fork} HEAD"), &[], git)?;
     Some(find_risky_lines(lines, &[], repo, &rules, git))
+}
+
+/// What a push is about to send.
+struct Push {
+    /// The branch on the server, for example "origin/main".
+    base: String,
+    /// Everything that changes in it.
+    lines: Vec<Line>,
+    /// What the main branch has got since then. After a merge, that is in `lines` too.
+    merged: Vec<Line>,
+}
+
+impl Push {
+    /// One for each branch that this command pushes, or merges into it first.
+    fn read(repo: &Repository, commit: &Commit, git: &Git) -> Vec<Push> {
+        let mut pushes = Vec::new();
+        for branch in &commit.pushed {
+            // `git checkout -b new && git push origin new`: it will start where we are now.
+            let is_known = commit_named(branch, repo, git).is_some();
+            let branch = if is_known { branch } else { "HEAD" };
+            // The server does not have a new branch yet, so that one is compared with the main branch.
+            let (push, upstream) = (format!("{branch}@{{push}}"), format!("{branch}@{{upstream}}"));
+            let bases = [&push, &upstream, "origin/HEAD", "origin/main", "origin/master"];
+            let base = bases.iter().find(|base| fork_of(base, branch, repo, git).is_some());
+            let Some(base) = base else { continue };
+            for tip in iter::once(branch).chain(commit.merged.iter().map(String::as_str)) {
+                pushes.extend(Push::between(base, tip, repo, git));
+            }
+        }
+        pushes
+    }
+
+    fn between(base: &str, tip: &str, repo: &Repository, git: &Git) -> Option<Push> {
+        let start = fork_of(base, tip, repo, git)?;
+        let tip = commit_named(tip, repo, git)?;
+        let lines = diff(&repo.root, &format!("{start} {tip}"), &[], git)?;
+        // "develop" and others can be the main branch too, and a fork has two servers.
+        let names = "refs/remotes/*/HEAD refs/remotes/*/main refs/remotes/*/master \
+                     refs/remotes/*/develop";
+        let question = format!("for-each-ref --format=%(objectname) {names}");
+        let mains = git.run(&repo.root, &question, &[])?;
+        let mut merged = Vec::new();
+        for main in mains.lines().collect::<HashSet<_>>() {
+            let fork = fork_of(&start, main, repo, git);
+            if let Some(fork) = fork.filter(|fork| fork != main) {
+                merged.extend(diff(&repo.root, &format!("{fork} {main}"), &[], git)?);
+            }
+        }
+        Some(Push { base: base.to_string(), lines, merged })
+    }
+
+    /// Does it change the settings of the project, and nobody has seen that yet?
+    fn has_new_settings(&self, seen: &HashSet<String>) -> bool {
+        let is_merged = |line: &Line| {
+            self.merged.iter().any(|old| (&old.path, &old.text) == (&line.path, &line.text))
+        };
+        let mut settings = self.lines.iter().filter(|line| line.path == SETTINGS);
+        settings.any(|line| {
+            !line.text.trim().is_empty() && !seen.contains(&line.hash()) && !is_merged(line)
+        })
+    }
+}
+
+/// The hash of the commit with this name, like "main". None if there is none.
+fn commit_named(name: &str, repo: &Repository, git: &Git) -> Option<String> {
+    let answer = git.run(&repo.root, "rev-parse --verify --quiet", &[name.to_string()])?;
+    Some(answer.trim().to_string())
+}
+
+/// The commit where two branches parted.
+fn fork_of(one: &str, other: &str, repo: &Repository, git: &Git) -> Option<String> {
+    let answer = git.run(&repo.root, "merge-base", &[one.to_string(), other.to_string()])?;
+    Some(answer.trim().to_string())
 }
 
 /// Which of these changed lines are risky, and why. Leaves out what has only moved, and what is in
@@ -594,7 +691,7 @@ fn find_risky_lines(
         line.path == SETTINGS || (net > 0 && line.is_added) || (net < 0 && !line.is_added)
     });
     if !rules.is_off(WEAKENS_TEST) {
-        risky.extend(weaker.map(|line| (line, WEAKENS_TEST.to_string())));
+        risky.extend(weaker.into_iter().map(|line| (line, WEAKENS_TEST.to_string())));
     }
     if !rules.is_off(ADDS_PACKAGE) {
         risky.extend(added.into_iter().map(|line| (line, ADDS_PACKAGE.to_string())));
@@ -602,10 +699,9 @@ fn find_risky_lines(
     risky
 }
 
-/// Finds out if this commit turns more tests off than on, or removes more checks than it adds. One
-/// line alone cannot tell, because a test may also move to another file. Returns the first of these
-/// lines, with the text of all of them.
-fn weaker_tests(lines: &[Line], rules: &Rules, merged: &HashSet<(&str, &str)>) -> Option<Line> {
+/// Finds out if these changes turn more tests off than on, or remove more checks than they add. One
+/// line alone cannot tell, because a test may also move to another file. Returns the lines that do it.
+fn weaker_tests(lines: &[Line], rules: &Rules, merged: &HashSet<(&str, &str)>) -> Vec<Line> {
     let mut turned_off = Vec::new();
     let mut checks = Vec::new();
     for block in lines.chunk_by(|line, next| line.is_followed_by(next)) {
@@ -633,23 +729,13 @@ fn weaker_tests(lines: &[Line], rules: &Rules, merged: &HashSet<(&str, &str)>) -
     let balance = |lines: &[&Line]| -> i32 {
         lines.iter().map(|line| if line.is_added { 1 } else { -1 }).sum()
     };
-    let weaker: Vec<&Line> = if balance(&turned_off) > 0 {
-        turned_off.into_iter().filter(|line| line.is_added).collect()
+    if balance(&turned_off) > 0 {
+        turned_off.into_iter().filter(|line| line.is_added).cloned().collect()
     } else if balance(&checks) < 0 {
-        checks.into_iter().filter(|line| !line.is_added).collect()
+        checks.into_iter().filter(|line| !line.is_added).cloned().collect()
     } else {
-        return None;
-    };
-    let first = weaker.first()?;
-    // With the numbers, the next "@pytest.mark.skip" in the same file looks different.
-    let text = weaker.iter().map(|line| format!("{}:{} {}", line.path, line.number, line.text));
-    Some(Line {
-        path: first.path.clone(),
-        number: first.number,
-        text: text.collect::<Vec<_>>().join("\n"),
-        is_added: first.is_added,
-        file: first.file.clone(),
-    })
+        Vec::new()
+    }
 }
 
 /// Finds the packages that this commit adds to its lists, and every line that has a package on it,
@@ -841,6 +927,7 @@ struct Source {
 }
 
 /// One line that the commit adds or removes.
+#[derive(Clone)]
 struct Line {
     path: String,
     number: usize,
@@ -857,6 +944,12 @@ struct Versions {
 }
 
 impl Line {
+    /// What the list of seen lines has for this one.
+    fn hash(&self) -> String {
+        let kind = if self.is_added { '+' } else { '-' };
+        hash(format!("{kind}\0{}\0{}", self.path, self.text.trim()).as_bytes())
+    }
+
     /// The version of the file that has this line.
     fn source(&self) -> Option<Rc<Source>> {
         if self.is_added { self.file.new.clone() } else { self.file.old.clone() }
@@ -1040,7 +1133,7 @@ fn diff(folder: &Path, since: &str, paths: &[String], git: &Git) -> Option<Vec<L
 pub fn explained(dir: Option<&Path>) -> Result<(), String> {
     let Some((repo, paused)) = paused_here(dir)? else { return Ok(()) };
     mark_as_seen(&repo, &paused)?;
-    say(&format!("Marked as explained: {}. The commit can go through now.", count(&paused)));
+    say(&format!("Marked as explained: {}. It can go through now.", count(&paused)));
     Ok(())
 }
 
@@ -1069,7 +1162,7 @@ pub fn skip(reason: &str, dir: Option<&Path>) -> Result<(), String> {
         Ok(()) => format!("Wrote to {DEBT}: {}", count(&paused)),
         Err(problem) => format!("The reason is not written down. {problem}"),
     };
-    say(&format!("{written}. The commit can go through now."));
+    say(&format!("{written}. It can go through now."));
     Ok(())
 }
 
@@ -1157,12 +1250,16 @@ pub fn check_cli(
                 folder: repo.root.clone(),
                 added: if staged { Vec::new() } else { vec![":/".to_string()] },
                 takes_tracked: !staged,
-                is_answered: false,
+                ..Commit::default()
             };
             risky_lines_of(&repo, &commit, &rules, &git)
                 .ok_or("Cannot inspect changes in this Git repository.")?
         };
         for (line, label) in risky {
+            // As in a pause, one place is enough for all tests that get weaker.
+            if label == WEAKENS_TEST && findings.iter().any(|(_, old)| *old == label) {
+                continue;
+            }
             let prefix = if line.is_added { "+" } else { "-" };
             findings.push((format!("{prefix} {}:{}", line.path, line.number), label));
         }

@@ -242,6 +242,15 @@ class InstallTest(unittest.TestCase):
         self.assertTrue(self.exists(".kiro/skills/explain-back/SKILL.md"))
         self.assertTrue(self.exists(".kiro/hooks/own-your-code.json"))
 
+    def test_an_update_changes_the_entry_of_an_older_version(self):
+        self.install("--agent", "cursor")
+        file = self.home / ".cursor/hooks.json"
+        text = file.read_text("utf-8")
+        self.assertIn('"commit|push"', text)
+        file.write_text(text.replace("commit|push", "commit"), "utf-8")
+        self.install("--agent", "cursor")
+        self.assertEqual(file.read_text("utf-8"), text)
+
     def test_an_update_that_stopped_halfway_goes_on(self):
         self.install("--agent", "kiro")
         for skill in SKILLS:
