@@ -1,0 +1,4 @@
+{
+  "high": ["src/reminder.rs", "install.sh", "install.ps1"],
+  "notes": "The program runs before every shell command of a coding agent, on other people's computers. When it fails, the commit has to go through. Exit code 2 stops an agent, 1 stops Git, and 0 lets the command run. The install scripts run with 'curl | sh', so half a download must do nothing."
+}
