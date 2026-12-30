@@ -91,7 +91,7 @@ own-your-code skip "hotfix, I will go through it on Monday"   strict: commit wit
 
 `install` and `uninstall` take `--dry-run`, which only shows the plan.
 
-`check` shows which lines the reminder would call risky, and why:
+`check` shows which lines the reminder would call risky, and why. Below them, it asks one question about each kind of risk:
 
 ![own-your-code check lists five risky lines of a job that loads costs](docs/check.png)
 
@@ -154,6 +154,8 @@ The reminder can also be a Git hook. Put this in `.git/hooks/pre-commit` and mak
 "$HOME/.own-your-code/bin/own-your-code" hook --git
 [ $? -ne 1 ]  # 1 means "wait". Anything else, also a missing program, lets you commit.
 ```
+
+It lists the risky places and asks one question about each kind of risk, for example "What is in there if this runs twice, or stops halfway?" The skills ask about your actual code.
 
 ## Settings for a project
 

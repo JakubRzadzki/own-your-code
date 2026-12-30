@@ -19,7 +19,9 @@ use crate::config::{Config, Mode, short};
 use crate::docstring::{docstring_lines, is_python};
 use crate::files::{self, hash};
 use crate::packages::{is_list, new_packages, packages};
-use crate::risk::{Rules, SETTINGS, TestLine, validate_settings};
+use crate::risk::{
+    ADDS_PACKAGE, Rules, SETTINGS, TestLine, WEAKENS_TEST, question_about, validate_settings,
+};
 use crate::say;
 
 const MAX_SHOWN: usize = 6;
@@ -198,7 +200,7 @@ fn before_agent_command(payload: &Value, git: &Git) -> Option<Pause> {
     let folder = folder_from(payload);
     let commit = Commit::read(&command, &folder.join(own_folder_from(payload)))?;
     let repo = Repository::at(&commit.folder, git)?;
-    let (mode, places) = check(&repo, &commit, git)?;
+    let (mode, risks) = check(&repo, &commit, git)?;
 
     let (reason, task) = if mode == Mode::Strict {
         // From another folder, pass -C so the command works in sh, PowerShell and cmd.exe alike.
@@ -232,7 +234,7 @@ fn before_agent_command(payload: &Value, git: &Git) -> Option<Pause> {
                 .to_string(),
         )
     };
-    let reason = format!("own-your-code: {reason}:\n{places}");
+    let reason = format!("own-your-code: {reason}:\n{}", list(&risks.places));
     Some(Pause { message: format!("{reason}\n{task}"), reason })
 }
 
@@ -260,7 +262,7 @@ fn before_git_commit(git: &Git) -> Option<Pause> {
     let repo = Repository::at(Path::new("."), git)?;
     let folder = repo.root.clone();
     let commit = Commit { folder, added: Vec::new(), takes_tracked: false, is_answered: false };
-    let (mode, places) = check(&repo, &commit, git)?;
+    let (mode, risks) = check(&repo, &commit, git)?;
 
     let task = if mode == Mode::Strict {
         format!(
@@ -271,9 +273,14 @@ fn before_git_commit(git: &Git) -> Option<Pause> {
     } else {
         "To commit as is, run the same command again.".to_string()
     };
+    let places = list(&risks.places);
     let reason = format!("own-your-code: this commit contains high-risk code:\n{places}");
-    let question = "Can you explain it? If not, run the explain-back skill in your agent.";
-    Some(Pause { message: format!("{reason}\n{question}\n{task}"), reason })
+    let questions = questions(&risks.places);
+    let message = format!(
+        "{reason}\nAsk yourself:\n{questions}\n\
+         If you have no answer, run the explain-back skill in your agent.\n{task}"
+    );
+    Some(Pause { message, reason })
 }
 
 /// The shell command that the agent wants to run. Empty if it wants to do something else.
@@ -414,7 +421,7 @@ pub fn committed_settings(root: &Path, git: &Git) -> Option<Value> {
 }
 
 /// Decides if the commit has to wait, and remembers that. Returns the mode and the risky places.
-fn check(repo: &Repository, commit: &Commit, git: &Git) -> Option<(Mode, String)> {
+fn check(repo: &Repository, commit: &Commit, git: &Git) -> Option<(Mode, Risks)> {
     let settings = committed_settings(&repo.root, git)?;
     let own_mode = Config::load().unwrap_or_default().mode;
     let mode = settings["mode"].as_str().and_then(Mode::from_name).unwrap_or(own_mode);
@@ -438,15 +445,27 @@ fn check(repo: &Repository, commit: &Commit, git: &Git) -> Option<(Mode, String)
         // If this fails, the commit goes through. Otherwise it would be paused forever.
         record_seen(&repo.seen, &risks.hashes).ok()?;
     }
+    Some((mode, risks))
+}
 
+/// The places and their labels, for a message.
+fn list(places: &[(String, String)]) -> String {
     let mut lines: Vec<String> =
-        risks.places.iter().map(|(place, label)| format!("- {place} {label}")).collect();
+        places.iter().map(|(place, label)| format!("- {place} {label}")).collect();
     if lines.len() > MAX_SHOWN {
         let more = lines.len() - MAX_SHOWN;
         lines.truncate(MAX_SHOWN);
         lines.push(format!("- and {more} more"));
     }
-    Some((mode, lines.join("\n")))
+    lines.join("\n")
+}
+
+/// One question for each label, no matter how many places have it.
+fn questions(places: &[(String, String)]) -> String {
+    let mut asked = HashSet::new();
+    let labels = places.iter().map(|(_, label)| label).filter(|label| asked.insert(*label));
+    let lines = labels.map(|label| format!("- {label}: {}", question_about(label)));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 /// Risky lines that nobody has seen yet.
@@ -553,8 +572,8 @@ fn find_risky_lines(
         let net = balance[line.text.trim_end()];
         line.path == SETTINGS || (net > 0 && line.is_added) || (net < 0 && !line.is_added)
     });
-    risky.extend(weaker.map(|line| (line, "weakens a test".to_string())));
-    risky.extend(added.into_iter().map(|line| (line, "adds a package".to_string())));
+    risky.extend(weaker.map(|line| (line, WEAKENS_TEST.to_string())));
+    risky.extend(added.into_iter().map(|line| (line, ADDS_PACKAGE.to_string())));
     Some(risky)
 }
 
@@ -1076,7 +1095,7 @@ pub fn check_cli(paths: &[PathBuf], staged: bool, dir: Option<&Path>) -> Result<
                     continue;
                 }
                 if added.iter().any(|package| package.line == number) {
-                    findings.push((format!("{display}:{number}"), "adds a package".to_string()));
+                    findings.push((format!("{display}:{number}"), ADDS_PACKAGE.to_string()));
                 }
                 let is_package = packages.iter().any(|package| package.line == number);
                 if is_package && !rules.is_wanted(&display, text) {
@@ -1122,6 +1141,7 @@ pub fn check_cli(paths: &[PathBuf], staged: bool, dir: Option<&Path>) -> Result<
         for (place, label) in &findings {
             say(&format!("{place}  {label}"));
         }
+        say(&format!("\nAsk yourself:\n{}", questions(&findings)));
     }
     if !warnings.is_empty() {
         return Err("Fix the warnings in .own-your-code.json above.".into());

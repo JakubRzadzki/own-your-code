@@ -26,6 +26,41 @@ const TEST_CLASSES: &str = r"(Test|Tests|IT)\.(java|kt|cs|php)$";
 // Triple quotes are not here: one line cannot tell a docstring from SQL (see docstring.rs).
 const COMMENT: &str = r#"^\s*(#[^\[!]|#\s*$|//|/\*|\*\s|--\s|<!--)"#;
 
+/// What to ask about each label where no agent is around to ask about the code itself.
+const QUESTIONS: [(&str, &str); 13] = [
+    ("writes or deletes data", "What is in there if this runs twice, or stops halfway?"),
+    (
+        "joins, deduplicates or aggregates",
+        "Which rows disappear or double when a key is missing or duplicated?",
+    ),
+    ("handles access or secrets", "Who can do something now that they could not do before?"),
+    ("calculates money", "Who rounds, when, and in which currency?"),
+    ("retries, locks or transactions", "What happens if two of these run at the same moment?"),
+    ("gives an agent a tool", "What is the worst call a model could make with this?"),
+    (
+        "changes the database schema",
+        "What happens to existing rows, and to the version that is still running?",
+    ),
+    ("changes infrastructure", "What does applying this delete, restart or open to the internet?"),
+    ("deploys or publishes", "How do you take it back?"),
+    (WEAKENS_TEST, "Which behaviour is no longer checked?"),
+    (ADDS_PACKAGE, "Who publishes it, and have you opened its page?"),
+    (TRUSTS_INPUT, "What is the worst text someone could send here?"),
+    ("changes what own-your-code checks", "Which code will no longer pause?"),
+];
+
+/// For everything that the project added itself.
+const OTHER_QUESTION: &str = "What breaks first if this is wrong?";
+
+pub fn question_about(label: &str) -> &'static str {
+    let question = QUESTIONS.iter().find(|(known, _)| *known == label);
+    question.map_or(OTHER_QUESTION, |(_, question)| question)
+}
+
+/// These two need more than one line, so reminder.rs finds them.
+pub const WEAKENS_TEST: &str = "weakens a test";
+pub const ADDS_PACKAGE: &str = "adds a package";
+
 /// This rule comes last, because a DELETE with outside input is first of all a DELETE.
 const TRUSTS_INPUT: &str = "trusts outside input";
 
@@ -517,7 +552,19 @@ fn path_pattern(text: &str) -> Option<Regex> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
+
+    #[test]
+    fn has_a_question_for_every_label() {
+        let lines = RISKY_LINES.iter().map(|(label, _)| *label);
+        let files = RISKY_FILES.iter().map(|(label, _, _)| *label);
+        let labels: HashSet<_> = lines.chain(files).chain([WEAKENS_TEST, ADDS_PACKAGE]).collect();
+        let known: HashSet<_> = QUESTIONS.iter().map(|(label, _)| *label).collect();
+        assert_eq!(labels, known);
+        assert_eq!(question_about("touches our ledger"), OTHER_QUESTION);
+    }
 
     #[test]
     fn knows_how_tests_are_turned_off() {

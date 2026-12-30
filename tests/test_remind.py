@@ -540,6 +540,26 @@ class RemindTest(unittest.TestCase):
         self.write("job.py", RISKY * 2)
         self.assertEqual(self.git("commit", "-a", "-m", "y").returncode, 0)
 
+    def test_git_asks_one_question_for_each_label(self):
+        self.commit({"requirements.txt": "flask\n"})
+        self.set_project('{"high": ["pricing/*"]}')
+        self.write("job.py", RISKY)
+        self.write("jobs/sync.py", RISKY * 2)
+        self.write("pricing/vat.py", "vat = 23\n")
+        self.write("requirements.txt", "flask\nrequests\n")
+        self.git("add", ".")
+        message = self.run_program([*REMIND, "--git"]).stderr
+        questions = [
+            "- writes or deletes data: What is in there if this runs twice, or stops halfway?",
+            "- marked as high risk in this project: What breaks first if this is wrong?",
+            "- adds a package: Who publishes it, and have you opened its page?",
+        ]
+        self.assertEqual([line for line in message.splitlines() if line.endswith("?")], questions)
+
+    def test_an_agent_asks_its_own_questions(self):
+        self.write("job.py", RISKY)
+        self.assertNotIn("runs twice", self.hook().stderr)
+
     # Which files belong to the commit?
 
     def test_a_named_file_is_reported_and_other_files_are_not(self):
@@ -1129,6 +1149,7 @@ class RemindTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("job.py:1", result.stdout)
         self.assertIn("writes or deletes data", result.stdout)
+        self.assertIn("What is in there if this runs twice", result.stdout)
         # Dry-run must not record lines as seen.
         self.assertFalse((self.repo / ".git/own-your-code-seen").exists())
 
@@ -1139,6 +1160,7 @@ class RemindTest(unittest.TestCase):
         direct = self.run_program([PROGRAM, "check", "job.py"])
         self.assertEqual(direct.returncode, 0)
         self.assertIn("job.py:1", direct.stdout)
+        self.assertEqual(direct.stdout.count("?"), 1)
 
         self.write(".own-your-code.json", '{"mode": "loud", "ignored": ["a"]}')
         invalid = self.run_program([PROGRAM, "check"])
