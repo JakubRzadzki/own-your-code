@@ -246,6 +246,67 @@ class DebtTest(unittest.TestCase):
         self.assertIn("debt.md", self.run_program("review", "--gone", "1", code=1))
         self.assertEqual(self.list.read_bytes(), content)
 
+    # Space it out
+
+    def test_three_right_answers_close_an_item(self):
+        self.write("refunds.py", REFUND)
+        self.run_program("missed", "--at", "refunds.py refund()", "it pays twice")
+        start = "- [ ] 2026-12-30 | medium | `refunds.py refund()` | it pays twice"
+        for before, day, line in (
+            ("2027-01-01", "2027-01-02", f"{start} | review 2027-01-16 after 1 right answer"),
+            ("2027-01-15", "2027-01-16", f"{start} | review 2027-03-17 after 2 right answers"),
+            ("2027-03-16", "2027-03-17", f"{start.replace('[ ]', '[x]')} (paid 2027-03-17)"),
+        ):
+            self.today = before
+            self.assertNotIn("refund()", self.run_program("review"))
+            self.today = day
+            self.assertIn("refund()", self.run_program("review"))
+            self.run_program("review", "--right", "1")
+            self.assertEqual(self.list.read_text("utf-8"), f"{HEADING}{line}\n")
+        self.assertEqual(self.run_program("review"), "Nothing to review.\n")
+        self.assertIn(" 1 paid", self.run_program("debt"))
+
+    def test_a_wrong_answer_starts_over(self):
+        self.make_list("[ ] 2026-12-01 | medium | `a.py run()` | x | review 2026-12-30 after 2 right answers")
+        self.run_program("review", "--wrong", "1")
+        self.assertIn("| x | review 2027-01-02\n", self.list.read_text("utf-8"))
+        self.today = "2027-01-02"
+        self.run_program("review", "--right", "1")
+        self.assertIn("| x | review 2027-01-16 after 1 right answer\n", self.list.read_text("utf-8"))
+
+    def test_the_next_review_counts_from_the_answer(self):
+        self.make_list("[ ] 2026-12-01 | medium | `a.py run()` | x | review 2026-12-04")
+        self.run_program("review", "--right", "1")
+        self.assertIn("review 2027-01-13 after 1", self.list.read_text("utf-8"))
+
+    def test_a_right_answer_counts_only_once(self):
+        self.make_list("[ ] 2026-12-01 | medium | `a.py run()` | x | review 2026-12-04")
+        self.run_program("review", "--right", "1")
+        before = self.list.read_bytes()
+        self.assertIn("2027-01-13", self.run_program("review", "--right", "1", code=1))
+        self.assertEqual(self.list.read_bytes(), before)
+        self.run_program("review", "--wrong", "1")  # but a mistake can be corrected at once
+        self.assertIn("| x | review 2027-01-02\n", self.list.read_text("utf-8"))
+
+    def test_only_one_answer_at_a_time(self):
+        items = ["[ ] 2026-12-01 | medium | `a.py run()` | x | review 2026-12-04"] * 2
+        self.make_list(*items)
+        before = self.list.read_bytes()
+        self.run_program("review", "--right", "1", "--wrong", "2", code=2)
+        self.assertEqual(self.list.read_bytes(), before)
+        self.run_program("review", "--right", "2")
+        self.assertIn("1  a.py run()", self.run_program("review"))
+
+    def test_the_note_is_shown_only_after_the_answer(self):
+        items = [f"[ ] 2026-12-01 | medium | `a.py run()` | it runs | {n} times | review 2026-12-04" for n in "123"]
+        items[2] += " after 9 right answers"
+        self.make_list(*items)
+        self.assertNotIn("it runs", self.run_program("review"))
+        self.assertIn("it runs | 1 times", self.run_program("review", "--right", "1"))
+        self.assertIn("it runs | 2 times", self.run_program("review", "--wrong", "2"))
+        self.assertIn("it runs | 3 times", self.run_program("review", "--right", "3"))
+        self.assertIn("(paid 2026-12-30)", self.list.read_text("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

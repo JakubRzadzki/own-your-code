@@ -98,6 +98,8 @@ There is also a **commit reminder**. When an agent is about to commit code that 
 | `strict` | It stays paused until you explained the code, or said why not. The reason goes to `.understanding/debt.md` |
 | `quiet` | Nothing. You only have the skills |
 
+What you got wrong in `explain-back` comes back: after 3 days the `understanding-debt` skill asks you about the same code again. If you know it then, it asks after 14 more days and after 60 more, and closes the item. A wrong answer starts over. The list is `.understanding/debt.md` in your repository, and Git never sees it.
+
 Strict relies on honesty. The agent is told to run `own-your-code explained` only after you answered, but nothing can force it to.
 
 ## Commands
@@ -111,7 +113,7 @@ own-your-code check [--staged | --base main | files...]       preview high-risk 
 own-your-code check --base main --github                      the same, as warnings in a pull request on GitHub
 own-your-code history                                         how many of the last 200 commits it would have paused, and why
 own-your-code debt                                            list open items in .understanding/debt.md
-own-your-code review                                          list what you got wrong before and should answer again today
+own-your-code review [--right 3 | --wrong 3]                  list what comes back today, and write down how it went
 own-your-code missed --at "refunds.py refund()" "a retry pays the user twice"
                                                               write down a wrong answer, so that it comes back in 3 days
 own-your-code uninstall [--agent kiro]

@@ -12,8 +12,9 @@ use crate::risk::pattern;
 use crate::say;
 
 pub const DEBT: &str = ".understanding/debt.md";
-/// How many days until the first review.
-const FIRST_REVIEW: Days = Days::new(3);
+/// How many days until the next review, after 0, 1 or 2 right answers in a row. A third one closes
+/// the item.
+const PAUSES: [u64; 3] = [3, 14, 60];
 
 /// The date of today. Tests set another one, because nobody waits 60 days for a test.
 pub fn today() -> NaiveDate {
@@ -42,7 +43,7 @@ pub fn missed(place: &str, what: &str, dir: Option<&Path>) -> Result<(), String>
     let place = format!("{file} {name}");
     let place = place.trim();
     let today = today();
-    let review = today + FIRST_REVIEW;
+    let review = today + Days::new(PAUSES[0]);
     add(&repo, &format!("- [ ] {today} | medium | `{place}` | {what} | review {review}\n"))?;
     let hint = if repo.root.join(&file).exists() {
         String::new()
@@ -69,25 +70,55 @@ fn path_in(root: &Path, start: &Path, file: &str) -> String {
     inside.unwrap_or_else(|| Path::new(file)).display().to_string().replace('\\', "/")
 }
 
-/// Lists what comes back today, or closes the item whose code is gone.
-pub fn review(gone: Option<usize>, dir: Option<&Path>) -> Result<(), String> {
-    let root = root_of(dir);
-    let file = root.join(DEBT);
+/// How the review of an item ended.
+pub enum Answer {
+    Right,
+    Wrong,
+    /// Nobody can answer, because the code does not exist any more.
+    Gone,
+}
+
+/// Writes down how the review of an item ended, and works out when it comes back.
+pub fn answer(number: usize, answer: Answer, dir: Option<&Path>) -> Result<(), String> {
+    let file = root_of(dir).join(DEBT);
     let text = files::read(&file)?.unwrap_or_default();
     let reviews = reviews(&text);
+    let item = reviews.iter().find(|item| item.number == number).ok_or_else(|| {
+        format!("There is no item {number} to review. `own-your-code review` shows the numbers.")
+    })?;
+    let today = today();
+    let again = |right: usize| {
+        let day = today + Days::new(PAUSES[right]);
+        let after = match right {
+            0 => String::new(),
+            1 => " after 1 right answer".to_string(),
+            _ => format!(" after {right} right answers"),
+        };
+        (format!("{} | review {day}{after}", item.start), format!("comes back on {day}"))
+    };
+    let close = |why: &str, result: &str| {
+        (format!("{} ({why} {today})", item.start.replacen("[ ]", "[x]", 1)), result.to_string())
+    };
+    let (line, result) = match answer {
+        Answer::Right if item.day > today => {
+            let day = item.day;
+            return Err(format!("Item {number} comes back on {day}. Until then, nothing counts."));
+        }
+        Answer::Right if item.right + 1 < PAUSES.len() => again(item.right + 1),
+        Answer::Right => close("paid", "closed after 3 right answers in a row"),
+        Answer::Wrong => again(0),
+        Answer::Gone => close("gone", "closed, because the code is gone"),
+    };
+    change_line(&file, &text, item.line, &line)?;
+    say(&format!("{}: {result}. The note was: {}", item.place, item.note));
+    Ok(())
+}
 
-    if let Some(number) = gone {
-        let item = reviews.iter().find(|item| item.number == number).ok_or_else(|| {
-            format!(
-                "There is no item {number} to review. `own-your-code review` shows the numbers."
-            )
-        })?;
-        let closed = item.start.replacen("[ ]", "[x]", 1);
-        change_line(&file, &text, item.line, &format!("{closed} (gone {})", today()))?;
-        say(&format!("Closed: {}", item.place));
-        return Ok(());
-    }
-
+/// Lists what comes back today, but not the notes, because they are the answers.
+pub fn review(dir: Option<&Path>) -> Result<(), String> {
+    let root = root_of(dir);
+    let text = files::read(&root.join(DEBT))?.unwrap_or_default();
+    let reviews = reviews(&text);
     let today = today();
     let due: Vec<_> = reviews.iter().filter(|item| item.day <= today).collect();
     if due.is_empty() {
@@ -130,18 +161,26 @@ struct Review<'a> {
     /// The line without its last column.
     start: &'a str,
     place: &'a str,
+    note: &'a str,
     day: NaiveDate,
+    /// How many answers in a row were right.
+    right: usize,
 }
 
 fn reviews(text: &str) -> Vec<Review<'_>> {
-    let date = pattern(r"(?i)^\s*review:?\s+(\d{4}-\d\d-\d\d)\s*$");
+    let review = pattern(r"(?i)^\s*review:?\s+(\S+)(\s+after\s+(\d)\s+right\s+answers?)?\s*$");
     let lines = text.lines().enumerate();
     let items = lines.filter_map(|(line, text)| Some((line, text, read_item(text)?)));
     let reviews = items.zip(1..).filter_map(|((line, text, (is_open, _)), number)| {
         let (start, last) = text.rsplit_once('|').filter(|_| is_open)?;
-        let day = date.captures(last)?[1].parse().ok()?;
-        let place = start.split('|').nth(2)?.trim().trim_matches('`');
-        Some(Review { number, line, start: start.trim_end(), place, day })
+        let review = review.captures(last)?;
+        let day = review[1].parse().ok()?;
+        let right = review.get(3).and_then(|right| right.as_str().parse().ok()).unwrap_or(0);
+        let start = start.trim_end();
+        let mut columns = start.splitn(4, '|').skip(2).map(str::trim);
+        let place = columns.next()?.trim_matches('`');
+        let note = columns.next().unwrap_or("there is none");
+        Some(Review { number, line, start, place, note, day, right })
     });
     reviews.collect()
 }

@@ -41,6 +41,14 @@ Ask again about what they got wrong. Do this when they want a review, or say tha
 1. Run `~/.own-your-code/bin/own-your-code review`. It lists what is due today, with numbers. Without this program, take the open items with a `review` date of today or earlier.
 2. Take one item at a time. Read its note in the list and the code as it is now, and ask one question about this code: a concrete situation with real values, and what happens then. The note is about the answer, so do not show it, quote it or hint at it. **Then stop and wait for the answer.**
 3. Check the answer against the code. Say **correct** or **wrong** and what really happens, with `file:line`. Only now show the old note.
+4. Write down how it went, with the number from the list. Partly right counts as wrong:
+
+```bash
+~/.own-your-code/bin/own-your-code review --right 3
+~/.own-your-code/bin/own-your-code review --wrong 3
+```
+
+The program works out when the item comes back: 14 days after a right answer, 60 days after a second one, and a third one in a row closes it. After a wrong answer it starts over with 3 days. Without the program, change the end of the line yourself, for example to `| review 2027-01-16 after 1 right answer`, or close it with `[x]` and `(paid 2027-03-17)` instead of the review.
 
 If the list says that code is not there any more, look for it first: it may have moved to another file or have another name. Then correct the line in the list. If it is really gone, offer to close the item: `~/.own-your-code/bin/own-your-code review --gone 3`, or `[x]` by hand.
 

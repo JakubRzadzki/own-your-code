@@ -26,6 +26,7 @@ use clap::{Args, Parser, Subcommand};
 
 use agents::{AGENTS, Agent};
 use config::{Config, Mode};
+use debt::Answer;
 use steps::Plan;
 
 #[derive(Parser)]
@@ -78,9 +79,15 @@ enum Command {
     },
     /// List open items in .understanding/debt.md
     Debt,
-    /// List what comes back for a review today
+    /// List what comes back for a review today, or write down how one of them went
     Review {
-        /// Close this item, because its code does not exist any more
+        /// The answer to this item was right: ask again in 14 days, then in 60, then close it
+        #[arg(long, value_name = "NUMBER", conflicts_with_all = ["wrong", "gone"])]
+        right: Option<usize>,
+        /// The answer to this item was wrong: ask again in 3 days
+        #[arg(long, value_name = "NUMBER", conflicts_with = "gone")]
+        wrong: Option<usize>,
+        /// The code of this item does not exist any more: close it
         #[arg(long, value_name = "NUMBER")]
         gone: Option<usize>,
     },
@@ -148,7 +155,13 @@ fn main() {
         }
         Some(Command::History) => reminder::history(dir),
         Some(Command::Debt) => debt::debt(dir),
-        Some(Command::Review { gone }) => debt::review(gone, dir),
+        Some(Command::Review { right, wrong, gone }) => {
+            let answers = [(right, Answer::Right), (wrong, Answer::Wrong), (gone, Answer::Gone)];
+            match answers.into_iter().find_map(|(number, answer)| Some((number?, answer))) {
+                Some((number, answer)) => debt::answer(number, answer, dir),
+                None => debt::review(dir),
+            }
+        }
         Some(Command::Missed { at, what }) => debt::missed(&at, &what, dir),
         Some(Command::Explained) => reminder::explained(dir),
         Some(Command::Skip { reason }) => reminder::skip(&reason.join(" "), dir),
