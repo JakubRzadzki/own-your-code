@@ -105,6 +105,14 @@ class RemindTest(unittest.TestCase):
         self.write("notes.py", "# DELETE FROM users\n")
         self.assertEqual(self.hook().returncode, 0)
 
+    def test_ignores_bundled_javascript(self):
+        self.write("app.js", "eval(text);" + "a(1);" * 400 + "\n")
+        self.assertEqual(self.hook().stderr, "")
+        self.write("app.js", "eval(text);" + "a(1);" * 390 + "\n")
+        self.assertIn("app.js:1 trusts outside input", self.hook().stderr)
+        self.write("app.js", 'db.run("DELETE FROM a");' + "a(1);" * 400 + "\n")
+        self.assertIn("app.js:1 writes or deletes data", self.hook().stderr)
+
     def test_ignores_a_python_docstring(self):
         self.write(
             "orders.py",

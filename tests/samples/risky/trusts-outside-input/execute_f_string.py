@@ -1,0 +1,1 @@
+db.execute(f"SELECT * FROM users WHERE name = '{name}'")

@@ -1,0 +1,1 @@
+TrustManager[] trustAllCerts = new TrustManager[] {

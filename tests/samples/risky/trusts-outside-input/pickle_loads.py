@@ -1,0 +1,1 @@
+return pickle.loads(blob)

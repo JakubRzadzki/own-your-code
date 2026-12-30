@@ -26,10 +26,17 @@ const TEST_CLASSES: &str = r"(Test|Tests|IT)\.(java|kt|cs|php)$";
 // Triple quotes are not here: one line cannot tell a docstring from SQL (see docstring.rs).
 const COMMENT: &str = r#"^\s*(#[^\[!]|#\s*$|//|/\*|\*\s|--\s|<!--)"#;
 
+/// This rule comes last, because a DELETE with outside input is first of all a DELETE.
+const TRUSTS_INPUT: &str = "trusts outside input";
+
+/// A longer line is no code that someone wrote, but for example a whole program in JavaScript. There,
+/// almost everything can be found.
+const MAX_LINE: usize = 2000;
+
 /// What makes a changed line high risk. The first match wins.
 /// `(?x)` is like re.VERBOSE in Python: spaces, line breaks and comments are only for the reader.
 /// Every pattern has a line that shows it in tests/samples.
-const RISKY_LINES: [(&str, &str); 7] = [
+const RISKY_LINES: [(&str, &str); 8] = [
     (
         "writes or deletes data",
         r#"(?x)
@@ -145,6 +152,37 @@ const RISKY_LINES: [(&str, &str); 7] = [
             | NetworkPolicy )\b
         | \bRemovalPolicy\.DESTROY\b",
     ),
+    (
+        TRUSTS_INPUT,
+        r#"(?x)
+        # Runs a text as code, or as a command
+        (^|[^\w.]) ( eval | exec | shell_exec )\( | \bnew\s+Function\( | \bshell\s*[=:]\s*[tT]rue\b
+        | \bos\.( system | popen )\( | \b( execSync | child_process\.exec | getRuntime\(\)\.exec )\(
+        | \bexec\.Command\w*\(.*"-c"
+        # Reads a format that can run code
+        | \b( c?[pP]ickle | joblib | [mM]arshal )\.loads?\( | \bread_pickle\(
+        | \byaml\.( load\([^,]*\) | unsafe_load\( ) | \bUnsafeLoader\b | =\s*yaml\.Loader\b
+        | \bObjectInputStream\( | \bunserialize\([^,]*\)
+        # Accepts every certificate. JavaScript is not here, because rejectUnauthorized is about access.
+        | \bverify(_ssl)?\s*=\s*False\b | \bcheck_hostname\s*=\s*False\b | \b( CERT | VERIFY )_NONE\b
+        | \bInsecureSkipVerify\s*[:=]\s*true\b | \bCURLOPT_SSL_VERIFY\w+\W+( false | 0 )\b
+        | \bcurl\s(.*\s)?( -\w*k | --insecure )\b
+        | (?i: \btrust_?all_?\w*( cert | strategy ) | accept_?( any | invalid )\w*cert )
+        # Puts a text into a page as HTML
+        | \bdangerouslySetInnerHTML\b | \bv-html= | \[innerHTML\]= | \{@html\b | \{!!.*!!\}
+        | \.innerHTML\s*\+?=\s*( [^\s=;"'`] | ["'`].*( \$\{ | ["'`]\s*\+ ) | `[^`]*$ | $ )
+        | \.insertAdjacentHTML\( | \)\.html\(\s*[^)\s"'] | \bmark_safe\( | \.html_safe\b
+        | \|\s*safe\b | \{\{.*\|\s*raw\b | \bautoescape\s*=\s*False\b
+        | \b( Html\.Raw | template\.HTML | bypassSecurityTrust\w+ )\(
+        # Puts a value into the text of a query, instead of next to it
+        | ( \.\$? | -> )( [eE]xec\w* | [qQ]uery( Row | For\w+ | Raw\w* )? | raw | \w+Raw
+            | sql | prepareStatement | create(Native)?Query )\(\s*( (\w+\.)?text\(\s* )?
+            ( [fF][rR]?["'] | \$@?" | &?format!\( | fmt\.Sprintf\( | `[^`]*\$\{ | "[^"]*( \$[a-zA-Z{] | \#\{ )
+            | ["'].*["']\s*( %\s*[\w(] | \+\s*[^\s"'`] | \.format\( | \.\s*\$ ) )
+        | \.where\(\s*"[^"]*\#\{ | ( [fF][rR]?["'] | \$@?" ).*\bSELECT\b.*\{\w | (^|\W)`\s*SELECT\b.*\$\{
+        | \b( SELECT\b.*\bFROM | WHERE | AND | VALUES )\b.*( [='(]\s*%?\{\w | '%?( \$[a-zA-Z{] | \#\{ )
+            | ["']( \s+%\s*[\w(] | \s*\+\s*[^\s"'`] | \.format\( ) )"#,
+    ),
 ];
 
 /// SQL that goes on in the next line, like "UPDATE users" and then "SET active = false". Each part
@@ -180,6 +218,8 @@ const CHECKS: &str = r"(?x)
 const HARMLESS: &str = r"(?x)
     # Puts a path or a text together, not two tables
     \b( \w*[pP]ath(\.(posix|win32))? | osp | op | File | String )\.join\b
+    # Is a function with this name, and does not run anything
+    | \b( def | function | async )\s+( eval | exec )\b
     | @Transactional\([^)]*readOnly\s*=\s*true
     # Protects a form
     | \{%\s*csrf_token";
@@ -313,6 +353,9 @@ impl Rules {
         }
         let text = self.harmless.replace_all(text, " ");
         for (label, line) in &self.lines {
+            if *label == TRUSTS_INPUT && text.len() > MAX_LINE {
+                continue;
+            }
             if line.is_match(&text) {
                 return Some(Cow::Borrowed(label));
             }
