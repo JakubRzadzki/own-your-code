@@ -150,7 +150,17 @@ This also helps on a company laptop that blocks programs without a signature.
 
 ## When you commit by hand
 
-The reminder can also be a Git hook. Put this in `.git/hooks/pre-commit` and make the file executable:
+The reminder can also be a Git hook. With [pre-commit](https://pre-commit.com), put this in `.pre-commit-config.yaml` and run `pre-commit install`. The first commit then takes a minute or two, because it builds the program.
+
+```yaml
+repos:
+  - repo: https://github.com/JakubRzadzki/own-your-code
+    rev: v0.6.0
+    hooks:
+      - id: own-your-code
+```
+
+Without it, put this in `.git/hooks/pre-commit` and make the file executable:
 
 ```sh
 #!/bin/sh

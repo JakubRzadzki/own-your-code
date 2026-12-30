@@ -584,6 +584,17 @@ class RemindTest(unittest.TestCase):
         self.write("job.py", RISKY * 2)
         self.assertEqual(self.git("commit", "-a", "-m", "y").returncode, 0)
 
+    def test_the_entry_for_the_pre_commit_framework(self):
+        entry = re.search(r"entry: (.*)", (ROOT / ".pre-commit-hooks.yaml").read_text("utf-8"))[1]
+        name, *words = entry.split()
+        program = shutil.which(name, path=str(Path(PROGRAM).parent))
+        self.write("job.py", RISKY)
+        self.git("add", ".")
+        first = self.run_program([program, *words])
+        self.assertEqual(first.returncode, 1)
+        self.assertIn("job.py:1", first.stderr)
+        self.assertEqual(self.run_program([program, *words]).returncode, 0)
+
     def test_git_asks_one_question_for_each_label(self):
         self.commit({"requirements.txt": "flask\n"})
         self.set_project('{"high": ["pricing/*"]}')
@@ -1116,6 +1127,23 @@ class RemindTest(unittest.TestCase):
         self.assertEqual(self.run_program([*REMIND, "--git"]).returncode, 1)
         self.run_program([PROGRAM, "explained"])
         self.assertEqual(self.run_program([*REMIND, "--git"]).returncode, 0)
+
+    def test_strict_git_shows_a_command_that_works_without_an_installation(self):
+        # The pre-commit framework keeps its own copy of the program, and that can be the only one.
+        self.set_mode("strict")
+        copy = self.home / ".cache/pre-commit" / NAME
+        installed = self.home / ".own-your-code/bin" / NAME
+        self.write("job.py", RISKY)
+        self.git("add", ".")
+        for file in (copy, installed):
+            file.parent.mkdir(parents=True)
+            shutil.copy(PROGRAM, file)
+            message = self.run_program([copy, "hook", "--git"]).stderr
+            command = next(line for line in message.splitlines() if line.endswith(" explained"))
+            self.assertIn(f"~/{file.relative_to(self.home).parent.as_posix()}/own-your-code", command)
+            self.run_program(["sh", "-c", command])
+            self.assertEqual(self.run_program([copy, "hook", "--git"]).returncode, 0)
+            (self.repo / ".git/own-your-code-seen").unlink()
 
     def test_notices_a_removed_line_even_after_hook_saw_it_added(self):
         self.write("auth.py", "if not user.is_admin:\n    raise Forbidden\nrun()\n")

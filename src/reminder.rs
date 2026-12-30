@@ -9,13 +9,13 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
-use std::{iter, panic, thread};
+use std::{env, iter, panic, thread};
 
 use chrono::{Days, Local, NaiveDate};
 use serde_json::{Value, json};
 
 use crate::command::{Commit, path_from};
-use crate::config::{Config, Mode, short};
+use crate::config::{Config, Mode, program, short};
 use crate::docstring::{docstring_lines, is_python};
 use crate::files::{self, hash};
 use crate::github;
@@ -269,10 +269,15 @@ fn before_git_commit(git: &Git) -> Option<Pause> {
     let (mode, risks) = check(&repo, &commit, git)?;
 
     let task = if mode == Mode::Strict {
+        let program = match env::current_exe() {
+            // The pre-commit framework has its own copy of this program, maybe the only one.
+            Ok(running) if !program().exists() => short(&running).replace('\\', "/"),
+            _ => PROGRAM.to_string(),
+        };
         format!(
             "Then run one of these, and commit again:\n\
-             {PROGRAM} explained\n\
-             {PROGRAM} skip \"why you commit it without explaining\""
+             {program} explained\n\
+             {program} skip \"why you commit it without explaining\""
         )
     } else {
         "To commit as is, run the same command again.".to_string()
