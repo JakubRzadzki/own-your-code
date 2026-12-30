@@ -1,0 +1,3 @@
+  .catch(() => {
+    // nothing to do
+  });

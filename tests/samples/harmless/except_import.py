@@ -1,0 +1,2 @@
+except ImportError:
+    yaml = None

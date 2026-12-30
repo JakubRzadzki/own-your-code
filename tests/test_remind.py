@@ -195,6 +195,39 @@ class RemindTest(unittest.TestCase):
         check = self.run_program([PROGRAM, "check", "users.py"])
         self.assertEqual(check.stdout, "No high-risk changes found.\n")
 
+    def test_reports_an_error_that_disappears(self):
+        self.write("job.py", "try:\n    load()\nexcept Exception:\n    # it is fine\n\n    pass\n")
+        self.assertIn("job.py:3 hides an error", self.hook().stderr)
+        self.assertEqual(self.hook().returncode, 0)
+
+    def test_every_error_that_disappears_is_new(self):
+        hidden = "try:\n    {}()\nexcept Exception:\n    pass\n"
+        self.write("job.py", hidden.format("load"))
+        self.assertIn("job.py:3", self.hook().stderr)
+        self.write("job.py", hidden.format("load") + hidden.format("save"))
+        self.assertIn("job.py:7 hides an error", self.hook().stderr)
+        # The lines above it may change afterwards.
+        self.write("job.py", "import os\n\n" + hidden.format("load") + hidden.format("save"))
+        self.assertEqual(self.hook().returncode, 0)
+
+    def test_an_error_that_shows_up_again_is_no_risk(self):
+        self.commit({"job.py": "try:\n    load()\nexcept Exception:\n    pass\n"})
+        self.write("job.py", "try:\n    load()\nexcept Exception:\n    report()\n    raise\n")
+        self.assertEqual(self.hook().stderr, "")
+        self.write("job.py", "load()\n")
+        self.assertEqual(self.hook().stderr, "")
+
+    def test_a_hidden_error_that_moves_is_not_new(self):
+        hidden = "try:\n    load()\nexcept Exception:\n    pass\n"
+        self.commit({"job.py": hidden + "x = 1\n" * 9})
+        self.write("job.py", "x = 1\n" * 9 + hidden)
+        self.write("other.py", "y = 2\n")
+        self.assertEqual(self.hook().stderr, "")
+
+    def test_ignores_a_hidden_error_in_a_docstring(self):
+        self.write("job.py", 'def load():\n    """Do not write\n\n    except Exception:\n        pass\n    """\n')
+        self.assertEqual(self.hook().stderr, "")
+
     def test_a_check_less_weakens_a_test(self):
         test = "def test_total():\n    assert total([]) == 0\n    assert total([3]) == 3\n"
         cases = {

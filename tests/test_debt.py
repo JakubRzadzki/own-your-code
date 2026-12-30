@@ -555,7 +555,7 @@ class DebtTest(unittest.TestCase):
     def kinds(self):
         """The rows of `own-your-code learn`, as [(how often it was missed, kind of risk)]."""
         rows = re.findall(r"^ {,5}(\d*)  (\w.*?)  +\w.*\?$", self.run_program("learn"), re.MULTILINE)
-        self.assertEqual(len(rows), 14, self.run_program("learn"))
+        self.assertEqual(len(rows), 15, self.run_program("learn"))
         return rows
 
     def test_learn_lists_all_kinds_of_risk(self):

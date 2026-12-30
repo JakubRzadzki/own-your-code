@@ -1,0 +1,3 @@
+rescue KeyError
+  nil
+end

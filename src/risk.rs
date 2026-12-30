@@ -29,7 +29,7 @@ const COMMENT: &str = r#"^\s*(#[^\[!]|#\s*$|//|/\*|\*\s|--\s|<!--)"#;
 
 /// What to ask about each label where no agent is around to ask about the code itself. The riskiest
 /// comes first: what decides about all the others, what cannot be undone, and what lets others in.
-pub const QUESTIONS: [(&str, &str); 13] = [
+pub const QUESTIONS: [(&str, &str); 14] = [
     ("changes what own-your-code checks", "Which code will no longer pause?"),
     (WRITES_DATA, "What is in there if this runs twice, or stops halfway?"),
     (
@@ -45,6 +45,7 @@ pub const QUESTIONS: [(&str, &str); 13] = [
         "joins, deduplicates or aggregates",
         "Which rows disappear or double when a key is missing or duplicated?",
     ),
+    (HIDES_ERROR, "Who finds out when this fails, and how?"),
     ("gives an agent a tool", "What is the worst call a model could make with this?"),
     ("deploys or publishes", "How do you take it back?"),
     (ADDS_PACKAGE, "Who publishes it, and have you opened its page?"),
@@ -70,6 +71,9 @@ const WRITES_DATA: &str = "writes or deletes data";
 pub const WEAKENS_TEST: &str = "weakens a test";
 pub const ADDS_PACKAGE: &str = "adds a package";
 
+/// The only kind that is good when it goes away, so reminder.rs looks only at new lines.
+pub const HIDES_ERROR: &str = "hides an error";
+
 /// This rule comes last, because a DELETE with outside input is first of all a DELETE.
 const TRUSTS_INPUT: &str = "trusts outside input";
 
@@ -80,7 +84,7 @@ const MAX_LINE: usize = 2000;
 /// What makes a changed line high risk. The first match wins.
 /// `(?x)` is like re.VERBOSE in Python: spaces, line breaks and comments are only for the reader.
 /// Every pattern has a line that shows it in tests/samples.
-const RISKY_LINES: [(&str, &str); 8] = [
+const RISKY_LINES: [(&str, &str); 9] = [
     (
         WRITES_DATA,
         r#"(?x)
@@ -197,6 +201,35 @@ const RISKY_LINES: [(&str, &str); 8] = [
         | \bRemovalPolicy\.DESTROY\b",
     ),
     (
+        HIDES_ERROR,
+        // First something that catches every error, whatever it is. Then nothing, the next round of a
+        // loop, or an empty value. Both can be on one line, or on two (see risk_of_two).
+        r#"(?x)
+        ( \bexcept( \s*: | \s[^:]*\b(Base)?Exception\b[^:]*: ) # Python
+            # JavaScript and TypeScript
+            | \bcatch\s*( \(\s*[a-z_$][\w$]*(\s*:\s*(any|unknown))?\s*\) )?\s*\{
+            | \.catch\(\s*( (async\s*)?( \w+ | \(\s*\w*\s*\) )\s*=> | function\s*\(\w*\) )
+            # Java, Kotlin, C#, PHP and C++
+            | \bcatch\s*\([^)]*( \b( Exception | RuntimeException | Throwable | Error )\b | \.{3} )[^)]*\)
+            # Go, Rust, Ruby and PL/SQL
+            | \berr\s*!=\s*nil\s*\{ | \bErr\(_\w*\)\s*=>
+            | \brescue\b( \s+( StandardError | Exception )\b )?( \s*=>\s*\w+ )?
+            | (?i: \bwhen\s+others\s+then\b ) )
+        [\s{]*( \#.*\n | //.*\n | /\*.*\*/ )?[\s{]*
+        ( \} | ( pass | continue | next | end | return | \.{3} | ( return\s+ )?( [tT]rue | [fF]alse )
+                | ( return\s+ | [\w.$>-]+\s*=\s* )?
+                    ( None | null | NULL | nil | undefined | 0 | "" | '' | \(\) | \[\] | \(?[\w.]*\{\}\)?
+                    | (\w+\.)?[eE]mpty\w*(<\w*>)?(\(\))? | new\s+\w+(<\w*>)?\(\)
+                    | ( dict | list | set | array | pd\.DataFrame )\(\) )
+                )( ,\s*( nil | false | "" ) )*[\s;,)}]*( \#.* | //.* | /\*.* )?$ )
+        | \.catch\(\s*(\w+\.)?noop\s*\) | \bsuppress\(\s*(Base)?Exception\b
+        | \bErrorActionPreference\s*=\s*["']?(?i:SilentlyContinue|Ignore)\b
+        | \bignore_errors:\s*(true|yes)\b
+        # Leaves out what it cannot read
+        | \berrors\s*=\s*["']coerce | \bon_bad_lines\s*=\s*["']skip | \berror_bad_lines\s*=\s*False\b
+        | \bDROPMALFORMED\b"#,
+    ),
+    (
         TRUSTS_INPUT,
         r#"(?x)
         # Runs a text as code, or as a command
@@ -269,7 +302,7 @@ const HARMLESS: &str = r"(?x)
     | \{%\s*csrf_token";
 
 /// Files where other lines count too: every line, or only those that match the last item.
-const RISKY_FILES: [(&str, &str, &str); 5] = [
+const RISKY_FILES: [(&str, &str, &str); 6] = [
     ("changes what own-your-code checks", SETTINGS, ""),
     ("changes the database schema", "*migrations/* *migration/* *schema.prisma *schema.sql", ""),
     (
@@ -283,6 +316,11 @@ const RISKY_FILES: [(&str, &str, &str); 5] = [
         "deploys or publishes",
         ".github/workflows/* *.gitlab-ci.yml",
         r"(?i)deploy|publish|gh\s+release",
+    ),
+    (
+        HIDES_ERROR,
+        ".github/workflows/* *.gitlab-ci.yml",
+        r"\b(continue-on-error|allow_failure):\s*true\b",
     ),
     // Only in Python (Django), because in JavaScript this also saves what a canvas looks like.
     (WRITES_DATA, "*.py", r"\.(save|delete)\(\)"),
@@ -414,7 +452,7 @@ impl Rules {
         }
         let text = self.harmless.replace_all(text, " ");
         for (label, line) in &self.lines {
-            if *label == TRUSTS_INPUT && text.len() > MAX_LINE {
+            if [HIDES_ERROR, TRUSTS_INPUT].contains(label) && text.len() > MAX_LINE {
                 continue;
             }
             if line.is_match(&text) {
@@ -440,13 +478,28 @@ impl Rules {
         }
     }
 
-    /// Why two lines are high risk together, if the first one is not high risk alone.
-    pub fn risk_of_two(&self, path: &str, lines: &str) -> Option<Cow<'static, str>> {
-        let is_risky = self.two_lines.is_match(lines)
-            && !lines.lines().any(|line| self.comment.is_match(line))
-            && !self.is_ignored(path)
-            && !self.is_off(WRITES_DATA);
-        is_risky.then_some(Cow::Borrowed(WRITES_DATA))
+    /// Why a line is high risk together with the next one, if it is not high risk alone. Also returns
+    /// both lines. `after` is everything that comes after it.
+    pub fn risk_of_two<'a>(
+        &self,
+        path: &str,
+        line: &str,
+        mut after: impl Iterator<Item = &'a str>,
+    ) -> Option<(Cow<'static, str>, String)> {
+        // What is no code does not count, and neither does a line that has only a "{".
+        let is_code =
+            |line: &str| !["", "{"].contains(&line.trim()) && !self.comment.is_match(line);
+        if !is_code(line) || self.is_ignored(path) {
+            return None;
+        }
+        let both = format!("{}\n{}", line.trim_end(), after.find(|line| is_code(line))?);
+        if self.two_lines.is_match(&both) && !self.is_off(WRITES_DATA) {
+            return Some((Cow::Borrowed(WRITES_DATA), both));
+        }
+        let (_, hides_error) = self.lines.iter().find(|(label, _)| *label == HIDES_ERROR)?;
+        // If the next line does it alone, it gets its own turn.
+        let is_over_both = hides_error.find(&both)?.as_str().contains('\n');
+        is_over_both.then_some((Cow::Borrowed(HIDES_ERROR), both))
     }
 }
 

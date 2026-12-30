@@ -8,7 +8,7 @@ Versions 0.4.3 to 0.7.0 were never published, so this is everything since 0.4.2.
 
 **Learn from what went wrong**
 
-- `own-your-code learn` shows for 14 kinds of risk how such code fails, what prevents it, how you test it, and something that really happened, with the sources. The skills use the same list to find holes and to teach you on your own code.
+- `own-your-code learn` shows for 15 kinds of risk how such code fails, what prevents it, how you test it, and something that really happened, with the sources. The skills use the same list to find holes and to teach you on your own code.
 - The new skill `session-notes` writes down what went wrong in a session, where, what solved it and how to avoid it. In Claude Code, the next session starts with these notes. In all agents, a paused commit shows those about its files.
 - What you got wrong in `explain-back` comes back after 3, 14 and 60 days. `own-your-code review` lists it, and `own-your-code stats` shows with which kind of risk you have the most trouble.
 
@@ -17,7 +17,7 @@ Versions 0.4.3 to 0.7.0 were never published, so this is everything since 0.4.2.
 - `own-your-code history` shows how many of your last 200 commits it would have paused, and why.
 - `git push` is paused too, if it sends risky code that no commit was paused for, like a merged branch of an agent in the cloud.
 - A GitHub Action marks the riskiest lines of a pull request, with one question about each. There is also an entry for [pre-commit](https://pre-commit.com).
-- Three new kinds of risk: a commit that weakens a test, adds a package or trusts what comes from outside. The others are found in more libraries, and in SQL that is spread over two lines.
+- Four new kinds of risk: a commit that hides an error, weakens a test, adds a package or trusts what comes from outside. The others are found in more libraries, and in SQL that is spread over two lines.
 - `"off"` in `.own-your-code.json` switches off one kind of risk.
 
 **Changed**

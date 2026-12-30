@@ -98,6 +98,18 @@ It happened: In October 2025, two processes at AWS updated the address of Dynamo
 
 It happened: In November 2025, a change of permissions at Cloudflare let a query return many rows twice. The file that was made from them grew over a limit, the program that reads it crashed, and many websites showed errors for hours. ([Cloudflare](https://blog.cloudflare.com/18-november-2025-outage/))
 
+## hides an error
+
+| What goes wrong | What prevents it | Test it |
+|---|---|---|
+| An error is caught and thrown away, and everything after it runs as if it had worked. In a study of five distributed systems, 92% of the worst failures came from errors that the program had noticed and then handled wrongly ([USENIX](https://www.usenix.org/conference/osdi14/technical-sessions/presentation/yuan)) | Catch only the error that you expect, by its name, and let all others go up | Let the call inside fail. A test must turn red, or somebody must hear about it |
+| An empty list or a 0 takes the place of an error, and a failed query looks like a day without sales | Tell "there is nothing" and "we do not know" apart: raise an error, or return a type that says which one it is | Let the source fail. The result must not look like a quiet day |
+| What cannot be read becomes NULL or is left out, like with `errors="coerce"` ([pandas](https://pandas.pydata.org/docs/reference/api/pandas.to_numeric.html)) | Put these rows aside, count them, and stop above a limit | Put in one broken row. It must show up in that count |
+| A command in the middle of a script fails, and the script goes on | `set -euo pipefail` at the top of a Bash script ([Bash](https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html)) | Let the first command fail. The script must stop, and its exit code must not be 0 |
+| A job does not start at all, so there is no error that anybody could see | The job sends a sign of life when it is done, and an alarm goes off when that is missing ([Healthchecks.io](https://healthchecks.io/docs/monitoring_cron_jobs/)) | Switch the job off on a test system. Somebody must hear about it |
+
+It happened: In autumn 2020, 15,841 positive COVID-19 tests in England were missing from the numbers. They had gone through an old Excel format that ends after 65,536 rows, and nothing said that the rest was cut off. So their contacts were traced too late. ([The Register](https://www.theregister.com/2020/10/05/excel_england_coronavirus_contact_error/))
+
 ## gives an agent a tool
 
 | What goes wrong | What prevents it | Test it |

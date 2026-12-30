@@ -24,7 +24,8 @@ use crate::github;
 use crate::lessons;
 use crate::packages::{is_list, new_packages, packages};
 use crate::risk::{
-    ADDS_PACKAGE, Rules, SETTINGS, TestLine, WEAKENS_TEST, question_about, rank, validate_settings,
+    ADDS_PACKAGE, HIDES_ERROR, Rules, SETTINGS, TestLine, WEAKENS_TEST, question_about, rank,
+    validate_settings,
 };
 use crate::say;
 use crate::stats::remember;
@@ -721,22 +722,30 @@ fn find_risky_lines(
     let mut known = HashSet::new();
     let weaker = weaker_tests(&lines, rules, &merged);
     let (added, packages) = compare_packages(&lines, rules, &merged, repo, git);
-    let mut lines = lines.into_iter().peekable();
-    while let Some(mut line) = lines.next() {
+    for (index, line) in lines.iter().enumerate() {
         // The name of a package says nothing: a new version of passport-oauth2 handles no access.
         let is_package = line.source().is_some_and(|file| packages.contains(&(file, line.number)));
         if is_package && !rules.is_wanted(&line.path, &line.text) {
             continue;
         }
-        let mut label = rules.risk_of(&line.path, &line.text);
-        if let (None, Some(next)) = (&label, lines.peek())
-            && line.is_followed_by(next)
-        {
+        let mut line = line.clone();
+        let label = rules.risk_of(&line.path, &line.text).or_else(|| {
+            let pairs = lines[index..].windows(2);
+            let after = pairs.take_while(|pair| pair[0].is_followed_by(&pair[1]));
+            let after = after.map(|pair| pair[1].text.as_str());
+            let (label, both) = rules.risk_of_two(&line.path, &line.text, after)?;
             // From here on both lines count. Otherwise the next "UPDATE users" would look the same.
-            line.text = format!("{}\n{}", line.text.trim_end(), next.text);
-            label = rules.risk_of_two(&line.path, &line.text);
-        }
+            line.text = both;
+            Some(label)
+        });
         let Some(label) = label else { continue };
+        if label == HIDES_ERROR
+            && let Some(before) = lines[..index].last()
+            && before.is_followed_by(&line)
+        {
+            // Every "except Exception: pass" looks the same. What it hides is in the line before.
+            line.text = format!("{}\n{}", line.text, before.text);
+        }
         let text = line.text.trim_end().to_string();
         // Include line.number so two identical risky lines in the same file are both counted.
         let is_new = known.insert((line.path.clone(), line.number, text, line.is_added));
@@ -748,15 +757,17 @@ fn find_risky_lines(
     let mut risky = without_docstrings(found, repo, rules, git);
     // How many more times a line is added than removed. If that is 0, it has only moved, for
     // example with its file, or it has other line ends now. In the settings, a line that moves
-    // changes something: "pay/*" can go from "high" to "ignore".
+    // changes something: "pay/*" can go from "high" to "ignore". And when an error is not hidden any
+    // more, that is no risk.
     let mut balance: HashMap<String, i32> = HashMap::new();
     for (line, _) in &risky {
         let text = line.text.trim_end().to_string();
         *balance.entry(text).or_default() += if line.is_added { 1 } else { -1 };
     }
-    risky.retain(|(line, _)| {
+    risky.retain(|(line, label)| {
         let net = balance[line.text.trim_end()];
-        line.path == SETTINGS || (net > 0 && line.is_added) || (net < 0 && !line.is_added)
+        let is_gone = net < 0 && !line.is_added && label != HIDES_ERROR;
+        line.path == SETTINGS || (net > 0 && line.is_added) || is_gone
     });
     if !rules.is_off(WEAKENS_TEST) {
         risky.extend(weaker.into_iter().map(|line| (line, WEAKENS_TEST.to_string())));
@@ -1333,8 +1344,8 @@ pub fn find(
                 let (place, path) = (format!("{display}:{line}"), display.clone());
                 findings.push(Finding { place, path, line, label });
             };
-            let mut lines = content.lines().enumerate().peekable();
-            while let Some((index, text)) = lines.next() {
+            let lines: Vec<&str> = content.lines().collect();
+            for (index, text) in lines.iter().enumerate() {
                 let number = index + 1;
                 if docstrings.contains_key(&number) {
                     continue;
@@ -1348,8 +1359,8 @@ pub fn find(
                     continue;
                 }
                 let label = rules.risk_of(&display, text).or_else(|| {
-                    let (_, next) = lines.peek()?;
-                    rules.risk_of_two(&display, &format!("{text}\n{next}"))
+                    let after = lines[number..].iter().copied();
+                    rules.risk_of_two(&display, text, after).map(|(label, _)| label)
                 });
                 if let Some(label) = label {
                     add(number, label.into_owned());

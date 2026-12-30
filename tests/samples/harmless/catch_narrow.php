@@ -1,0 +1,3 @@
+} catch (UserNotFoundException) {
+    return null;
+}

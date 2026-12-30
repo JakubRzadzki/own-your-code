@@ -93,7 +93,7 @@ agent   1. Wrong. dedupe() only cleans the input. The append writes the same day
 
 Name a skill in the conversation, or type `/own-your-code:explain-back` in Claude Code.
 
-There is also a **commit reminder**. When an agent is about to commit code that writes data, joins tables, handles money, access or secrets, weakens a test, adds a package or trusts what comes from outside, the commit is paused and the agent asks whether you want to go through it first. `git push` is paused for the same reasons, if it sends code that no commit was paused for, like a merged branch of an agent in the cloud.
+There is also a **commit reminder**. When an agent is about to commit code that writes data, joins tables, handles money, access or secrets, hides an error, weakens a test, adds a package or trusts what comes from outside, the commit is paused and the agent asks whether you want to go through it first. `git push` is paused for the same reasons, if it sends code that no commit was paused for, like a merged branch of an agent in the cloud.
 
 | Mode | What happens to a risky commit or push |
 |---|---|
@@ -134,7 +134,7 @@ calculates money: Who rounds, when, and in which currency?
 ...
 ```
 
-Without a name it lists all 14 kinds, and begins with those that failed or that you missed most. You can also [read all of it on GitHub](plugin/skills/explain-back/failures.md).
+Without a name it lists all 15 kinds, and begins with those that failed or that you missed most. You can also [read all of it on GitHub](plugin/skills/explain-back/failures.md).
 
 ## Commands
 
