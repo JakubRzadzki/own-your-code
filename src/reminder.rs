@@ -12,11 +12,11 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use std::{env, iter, panic, thread};
 
-use chrono::{Days, Local, NaiveDate};
 use serde_json::{Value, json};
 
 use crate::command::{Commit, path_from};
 use crate::config::{Config, Mode, program, short};
+use crate::debt::{self, DEBT, one_line, today};
 use crate::docstring::{docstring_lines, is_python};
 use crate::files::{self, hash};
 use crate::github;
@@ -34,7 +34,6 @@ const KEEP_SEEN_LINES: usize = 1000;
 /// How long to look for docstrings, and how much of the time of the hook to leave after that.
 const DOCSTRING_TIME: Duration = Duration::from_secs(2);
 const TIME_TO_FINISH: Duration = Duration::from_secs(1);
-const DEBT: &str = ".understanding/debt.md";
 /// How to call this program. Only this form works in sh, Git Bash and PowerShell, also when the
 /// home folder is "C:\Users\Jan Kowalski".
 const PROGRAM: &str = "~/.own-your-code/bin/own-your-code";
@@ -389,7 +388,7 @@ impl Git {
     }
 
     /// Runs git and returns what it prints. None if git is missing or reports an error.
-    fn run(&self, folder: &Path, arguments: &str, paths: &[String]) -> Option<String> {
+    pub fn run(&self, folder: &Path, arguments: &str, paths: &[String]) -> Option<String> {
         let mut stdout = self.spawn(folder, arguments, paths)?;
         let mut output = Vec::new();
         let read_ok = stdout.read_to_end(&mut output).is_ok();
@@ -400,8 +399,8 @@ impl Git {
 
 /// The repository, and our two files in its .git folder. There they are never committed and never
 /// show up in git status.
-struct Repository {
-    root: PathBuf,
+pub struct Repository {
+    pub root: PathBuf,
     /// The risky lines that were reported (remind) or explained (strict). All worktrees share it,
     /// because what is committed in one of them can be pushed from another.
     seen: PathBuf,
@@ -411,7 +410,7 @@ struct Repository {
 
 impl Repository {
     /// None if there is no repository in this folder, or no git.
-    fn at(folder: &Path, git: &Git) -> Option<Repository> {
+    pub fn at(folder: &Path, git: &Git) -> Option<Repository> {
         let question = "rev-parse --show-toplevel --git-common-dir --git-path own-your-code-paused";
         let answer = git.run(folder, question, &[])?;
         let mut paths = answer.lines().map(|path| folder.join(path));
@@ -1146,8 +1145,7 @@ pub fn explained(dir: Option<&Path>) -> Result<(), String> {
 
 /// Strict mode: commit it anyway, and write the reason into .understanding/debt.md.
 pub fn skip(reason: &str, dir: Option<&Path>) -> Result<(), String> {
-    // Every item is one line, and "|" separates its columns.
-    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ").replace('|', "/");
+    let reason = one_line(reason);
     if reason.is_empty() {
         return Err(
             "Say why you commit it without explaining: own-your-code skip \"reason\"".into()
@@ -1155,14 +1153,14 @@ pub fn skip(reason: &str, dir: Option<&Path>) -> Result<(), String> {
     }
     let Some((repo, paused)) = paused_here(dir)? else { return Ok(()) };
 
-    let today = Local::now().format("%Y-%m-%d");
+    let today = today();
     let mut items = String::new();
     for (place, label) in &paused.places {
         items += &format!(
             "- [ ] {today} | high | `{place}` | {label}, committed without explaining: {reason}\n"
         );
     }
-    let written = add_debt(&repo, &items);
+    let written = debt::add(&repo, &items);
     mark_as_seen(&repo, &paused)?;
     // A list that cannot be written must not keep the commit paused.
     let written = match written {
@@ -1407,106 +1405,6 @@ fn next_commit(log: &mut impl BufRead) -> Option<(String, Vec<u8>)> {
     Some((name.trim_matches(['\0', '\n']).to_string(), changes))
 }
 
-/// Lists open items in `.understanding/debt.md`, high risk first then oldest first, with a 30-day
-/// summary.
-pub fn debt(dir: Option<&Path>) -> Result<(), String> {
-    let git = Git::plain();
-    let start = dir.unwrap_or_else(|| Path::new("."));
-    let root = Repository::at(start, &git).map_or_else(|| start.to_path_buf(), |repo| repo.root);
-    let text = read(&root.join(DEBT))?;
-    if text.trim().is_empty() {
-        say("No open understanding debt.");
-        return Ok(());
-    }
-    let parsed = parse_debt(&text);
-    if parsed.open.is_empty() {
-        say("No open understanding debt.");
-    } else {
-        for item in &parsed.open {
-            say(&item.raw);
-        }
-    }
-    let opened = parsed.opened_30d;
-    let paid = parsed.paid_30d;
-    say(&format!("\nLast 30 days: {opened} opened, {paid} paid."));
-    if opened > paid {
-        say("More debt was opened than paid in the last 30 days.");
-    }
-    Ok(())
-}
-
-/// Count of (open items, high-risk open items) in `.understanding/debt.md`, if any are open.
-pub fn open_debt_summary(repo_root: &Path) -> Option<(usize, usize)> {
-    let text = read(&repo_root.join(DEBT)).ok()?;
-    if text.trim().is_empty() {
-        return None;
-    }
-    let parsed = parse_debt(&text);
-    if parsed.open.is_empty() {
-        return None;
-    }
-    let high = parsed.open.iter().filter(|item| item.risk_rank == 0).count();
-    Some((parsed.open.len(), high))
-}
-
-struct DebtItem {
-    risk_rank: u8,
-    date: String,
-    raw: String,
-}
-
-struct ParsedDebt {
-    open: Vec<DebtItem>,
-    opened_30d: usize,
-    paid_30d: usize,
-}
-
-fn parse_debt(text: &str) -> ParsedDebt {
-    let today = Local::now().date_naive();
-    let cutoff = today.checked_sub_days(Days::new(30)).unwrap_or(today);
-    let mut open = Vec::new();
-    let mut opened_30d = 0;
-    let mut paid_30d = 0;
-
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let (is_open, rest) = if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
-            (true, rest)
-        } else if let Some(rest) = trimmed.strip_prefix("- [x] ").or(trimmed.strip_prefix("- [X] "))
-        {
-            (false, rest)
-        } else {
-            continue;
-        };
-        let parts: Vec<&str> = rest.split('|').map(str::trim).collect();
-        let date_str = parts.first().copied().unwrap_or_default();
-        if NaiveDate::parse_from_str(date_str, "%Y-%m-%d").is_ok_and(|date| date >= cutoff) {
-            opened_30d += 1;
-        }
-        if is_open {
-            let risk = parts.get(1).copied().unwrap_or_default().to_ascii_lowercase();
-            let risk_rank = match risk.as_str() {
-                "high" => 0,
-                "medium" => 1,
-                _ => 2,
-            };
-            open.push(DebtItem { risk_rank, date: date_str.to_string(), raw: trimmed.to_string() });
-        } else if let Some(paid_date) = extract_paid_date(trimmed)
-            && paid_date >= cutoff
-        {
-            paid_30d += 1;
-        }
-    }
-    open.sort_by(|a, b| a.risk_rank.cmp(&b.risk_rank).then_with(|| a.date.cmp(&b.date)));
-    ParsedDebt { open, opened_30d, paid_30d }
-}
-
-fn extract_paid_date(line: &str) -> Option<NaiveDate> {
-    let (_, after) = line.rsplit_once("(paid ")?;
-    let date = after.split(')').next()?.trim();
-    NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()
-}
-
 /// What is paused in the target folder. If nothing is, this says so and returns None.
 fn paused_here(dir: Option<&Path>) -> Result<Option<(Repository, Risks)>, String> {
     let git = Git::plain();
@@ -1546,21 +1444,6 @@ fn record_seen(path: &Path, hashes: &[String]) -> Result<(), String> {
     append(path, &(hashes.join("\n") + "\n"))
 }
 
-/// Adds items to the list of the understanding-debt skill. It is private, so git must not see it.
-fn add_debt(repo: &Repository, items: &str) -> Result<(), String> {
-    let git = Git::plain();
-    let exclude = git
-        .run(&repo.root, "rev-parse --git-path info/exclude", &[])
-        .ok_or("Cannot ask git where info/exclude is")?;
-    let exclude = repo.root.join(exclude.trim());
-    if !read(&exclude)?.lines().any(|line| line.trim() == ".understanding/") {
-        append(&exclude, ".understanding/\n")?;
-    }
-    let file = repo.root.join(DEBT);
-    let heading = if read(&file)?.is_empty() { "# Understanding debt\n\n" } else { "" };
-    append(&file, &format!("{heading}{items}"))
-}
-
 pub fn count(places: usize) -> String {
     match places {
         1 => "1 place".to_string(),
@@ -1569,7 +1452,7 @@ pub fn count(places: usize) -> String {
 }
 
 /// The content of a file that may not exist yet.
-fn read(path: &Path) -> Result<String, String> {
+pub fn read(path: &Path) -> Result<String, String> {
     match fs::read(path) {
         Ok(content) => Ok(String::from_utf8_lossy(&content).into_owned()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
@@ -1578,7 +1461,7 @@ fn read(path: &Path) -> Result<String, String> {
 }
 
 /// Adds lines to the end of a file. Creates it, and the folder it is in, if needed.
-fn append(path: &Path, lines: &str) -> Result<(), String> {
+pub fn append(path: &Path, lines: &str) -> Result<(), String> {
     let old = read(path)?;
     let gap = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
     let problem = |e: io::Error| format!("Cannot write {}: {e}", short(path));

@@ -4,6 +4,7 @@
 mod agents;
 mod command;
 mod config;
+mod debt;
 mod docstring;
 mod files;
 mod github;
@@ -77,6 +78,15 @@ enum Command {
     },
     /// List open items in .understanding/debt.md
     Debt,
+    /// Write down what somebody got wrong about the code, so that it comes back in 3 days
+    Missed {
+        /// The file and the function, like "refunds.py refund()"
+        #[arg(long, value_name = "PLACE")]
+        at: String,
+        /// What really happens, like "a retry pays the user twice"
+        #[arg(allow_hyphen_values = true)]
+        what: String,
+    },
     /// Strict mode: the paused code has been explained
     Explained,
     /// Strict mode: commit without explaining, and write down why
@@ -131,7 +141,8 @@ fn main() {
             reminder::check_cli(&paths, staged, base.as_deref(), github, dir)
         }
         Some(Command::History) => reminder::history(dir),
-        Some(Command::Debt) => reminder::debt(dir),
+        Some(Command::Debt) => debt::debt(dir),
+        Some(Command::Missed { at, what }) => debt::missed(&at, &what, dir),
         Some(Command::Explained) => reminder::explained(dir),
         Some(Command::Skip { reason }) => reminder::skip(&reason.join(" "), dir),
     };

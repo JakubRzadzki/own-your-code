@@ -111,6 +111,8 @@ own-your-code check [--staged | --base main | files...]       preview high-risk 
 own-your-code check --base main --github                      the same, as warnings in a pull request on GitHub
 own-your-code history                                         how many of the last 200 commits it would have paused, and why
 own-your-code debt                                            list open items in .understanding/debt.md
+own-your-code missed --at "refunds.py refund()" "a retry pays the user twice"
+                                                              write down a wrong answer, so that it comes back in 3 days
 own-your-code uninstall [--agent kiro]
 own-your-code explained                                       strict: the paused code was explained
 own-your-code skip "hotfix, I will go through it on Monday"   strict: commit without explaining

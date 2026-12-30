@@ -72,6 +72,20 @@ For each answer, check it against the code and give:
 
 If the code itself is wrong, say so now, clearly and separately from their answers.
 
+Then write down every answer that was **wrong**, "I don't know" included, so that it comes back in three days. The first text is the file and the function, the second one is what really happens, without secrets or customer data:
+
+```bash
+~/.own-your-code/bin/own-your-code missed --at "refunds.py refund()" "a retry pays the user twice"
+```
+
+If this program is not installed, add the same line to `.understanding/debt.md` yourself, with the date of today and a review in three days. The `understanding-debt` skill says how to keep that file out of git:
+
+```markdown
+- [ ] 2026-12-30 | medium | `refunds.py refund()` | a retry pays the user twice | review 2027-01-02
+```
+
+Leave this out if the code is not in a repository. Tell the user in one line what comes back and when.
+
 ## 5. Close
 
 End with one of these:
