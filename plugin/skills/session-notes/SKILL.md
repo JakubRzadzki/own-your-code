@@ -27,9 +27,11 @@ Each note has four parts:
 | Part | Good | Useless |
 |---|---|---|
 | What went wrong: the cause and its effect | a retry paid the user twice | fixed a bug in refunds |
-| Where: file and function, no line number | `refunds.py refund()` | the backend |
+| Where: one file and its function, nothing else | `refunds.py refund()` | the backend |
 | Solution: what fixed it | every refund has an idempotency key | changed the code |
 | Avoid: something to do or to check | run every test that moves money twice | be more careful |
+
+The program looks for the file in "Where" when a commit is risky, so give its path from the root of the repository. If the mistake was a wrong guess about the cause, name the place of the real cause.
 
 Say what the code really did, and mark what you only assume with "probably". If it is not solved yet, write "open" and what you know as the solution. If the part about this kind of risk in `../explain-back/failures.md` has the pattern that prevents it, use its name.
 
