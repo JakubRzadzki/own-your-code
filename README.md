@@ -216,6 +216,8 @@ jobs:
 
 The summary of the run lists all risky lines. The check never fails the pull request, and it uses the settings of the branch that the pull request goes to.
 
+To go through the questions with your own agent, tell it `explain-back` and the number of the pull request.
+
 ## Settings for a project
 
 Add `.own-your-code.json` to the repository. Everything in it is optional.

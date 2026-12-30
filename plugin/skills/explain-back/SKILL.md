@@ -15,6 +15,7 @@ Reply in the language the user writes in. Keep it short; they are often on a dea
 ## 1. Find the code
 
 - If the user names or pastes code, use that, whatever its age.
+- If the user names a pull request, use `gh pr diff <number>`.
 - Otherwise use uncommitted changes (`git diff HEAD`, plus untracked files).
 - If the tree is clean, use the current branch against the default branch.
 
