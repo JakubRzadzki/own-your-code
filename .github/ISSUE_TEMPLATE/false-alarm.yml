@@ -1,0 +1,33 @@
+name: False alarm
+description: A harmless line that own-your-code reported
+title: "False alarm: "
+body:
+  - type: markdown
+    attributes:
+      value: >
+        **This line may become a public test.** Leave out names, keys and everything else that is
+        private. A line that you made up is just as good, as long as own-your-code reports it too.
+        `own-your-code check <file>` shows that without a commit.
+  - type: textarea
+    id: line
+    attributes:
+      label: Which line did it report?
+      description: If the name of the file or folder could be the reason, add it.
+      placeholder: page.rotate(amount=90)
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: language
+    attributes:
+      label: Which language or framework is that?
+      placeholder: Python
+    validations:
+      required: true
+  - type: input
+    id: label
+    attributes:
+      label: Which label did it show?
+      placeholder: calculates money
+    validations:
+      required: true

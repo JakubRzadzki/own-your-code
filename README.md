@@ -177,7 +177,7 @@ The settings count once they are committed. Otherwise an agent could switch the 
 
 ## Limits
 
-- The reminder recognises risky code by patterns. It misses some and sometimes flags harmless lines.
+- The reminder recognises risky code by patterns. It misses some and sometimes flags harmless lines. [Tell me about both](https://github.com/JakubRzadzki/own-your-code/issues/new/choose), so that the next version gets them right.
 - It looks just before a command runs, so it cannot see a file that the same command writes and commits.
 - If the reminder itself breaks, the commit goes through. It must never stop you from working.
 - Nothing here can prove that you understood something. An agent can also ignore a skill, and you can skip every question.

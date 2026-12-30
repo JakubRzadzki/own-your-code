@@ -1,0 +1,34 @@
+name: It missed something
+description: A risky line that own-your-code did not report
+title: "Missed: "
+body:
+  - type: markdown
+    attributes:
+      value: >
+        **This line may become a public test.** Leave out names, keys and everything else that is
+        private. A line that you made up is just as good, as long as own-your-code misses it too.
+        `own-your-code check <file>` shows that without a commit.
+  - type: textarea
+    id: line
+    attributes:
+      label: Which line did it miss?
+      description: If the name of the file or folder could be the reason, add it.
+      placeholder: "await prisma.user.delete({ where: { id } });"
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: language
+    attributes:
+      label: Which language or framework is that?
+      placeholder: TypeScript with Prisma
+    validations:
+      required: true
+  - type: input
+    id: label
+    attributes:
+      label: Which label did you expect?
+      description: One that you know from the program, or your own words.
+      placeholder: writes or deletes data
+    validations:
+      required: true
