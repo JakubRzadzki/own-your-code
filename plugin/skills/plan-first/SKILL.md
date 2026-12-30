@@ -23,7 +23,7 @@ Then stop and wait. Do not write the plan for them. If they are stuck on one poi
 
 ## 2. Find the holes
 
-Read the relevant code first, and `.own-your-code.json` if the repository has one: its `high` paths are always high risk and its `notes` are facts about the project. Then name at most 3 gaps that would change the design: duplicates, reruns, two users at once, late data, partial failure, permissions, volume. Ask how each should behave. Skip gaps that do not matter here.
+Read the relevant code first, and `.own-your-code.json` if the repository has one: its `high` paths are always high risk and its `notes` are facts about the project. Then name at most 3 gaps that would change the design: duplicates, reruns, two users at once, late data, partial failure, permissions, volume. Ask how each should behave. Skip gaps that do not matter here. `../explain-back/failures.md` says for each kind of risk how such code usually fails; read the parts that this plan touches. Without that file, `~/.own-your-code/bin/own-your-code learn money` prints the part about money.
 
 If their design is wrong or more complex than needed, say so and say why.
 
@@ -35,10 +35,11 @@ List the steps. Each step:
 - is about 100 changed lines or fewer
 - is marked **high risk** if it writes or deletes data, joins or deduplicates, handles money, permissions, secrets or personal data, changes infrastructure, or gives an agent a tool that can change something
 
-Put high-risk steps in their own step, never mixed with boilerplate. Wait for a go-ahead.
+Put high-risk steps in their own step, never mixed with boilerplate. For each of them, write in one line what can go wrong, the pattern that prevents it, and the test that shows it: "refund: a retry pays twice, idempotency key, run it twice with the same ID". Wait for a go-ahead.
 
 ## 4. Build one step at a time
 
+- Begin a high-risk step with its test, and let it fail once.
 - After a high-risk step, stop. Say what changed in two or three sentences and suggest the `explain-back` skill before moving on.
 - Ordinary steps can be done together if the user wants speed.
 - If the plan turns out to be wrong, stop and say so instead of quietly building something else.

@@ -1,6 +1,6 @@
 ---
 name: understanding-debt
-description: Keeps a private list of code that the developer did not fully understand, asks about it again some days later, and helps pay it off by rewriting it by hand. Use when the user says "understanding-debt", "log this as debt", "I'll understand this later", "what do I still not understand", "review my understanding debt", or has time to practise coding without AI.
+description: Keeps a private list of code that the developer did not fully understand, asks about it again some days later, helps pay it off by rewriting it by hand, and teaches how production code fails. Use when the user says "understanding-debt", "log this as debt", "I'll understand this later", "what do I still not understand", "review my understanding debt", "what should I learn next", "teach me a production pattern", or has time to practise coding without AI.
 license: MIT
 metadata:
   plugin: own-your-code
@@ -55,6 +55,18 @@ The program works out when the item comes back: 14 days after a right answer, 60
 If the list says that code is not there any more, look for it first: it may have moved to another file or have another name. Then correct the line in the list. If it is really gone, offer to close the item: `~/.own-your-code/bin/own-your-code review --gone 3`, or `[x]` by hand.
 
 If the code has changed so much that the note is wrong now, say so after the answer, and correct the note.
+
+## Learn
+
+For when they want to know how production code fails, or ask what to learn next. One failure at a time, and at most three in a row.
+
+1. Run `~/.own-your-code/bin/own-your-code learn`. The kinds of risk that they missed most come first. Take the first one, or the one they name, and read its part: `~/.own-your-code/bin/own-your-code learn money`. Without this program, read `../explain-back/failures.md`.
+2. Look for a place in this repository where one of these failures can happen, because their own code teaches more than an example. If there is none, write an example of about ten lines.
+3. Show that code and ask about one concrete situation with real values. Do not name the failure, the pattern or the kind of risk. **Then stop and wait for the answer.**
+4. Check the answer against the code: **correct**, **partly** or **wrong**. Then name the failure and the pattern that prevents it, with its link, and tell in two sentences what really happened to somebody.
+5. Ask how they would test it, and compare that with the test in the list.
+
+If their own code has this problem, say so clearly and offer to fix it, with the test first. If the answer was wrong, write it down so that it comes back: `~/.own-your-code/bin/own-your-code missed --at "refunds.py refund()" "a retry pays the user twice"`.
 
 ## Pay off
 

@@ -39,6 +39,8 @@ Show the result as one line per file or function: name, risk, and the reason in 
 
 ## 3. Ask
 
+First read the parts of [failures.md](failures.md) about the kinds of risk in this change. They say how such code usually fails, so look for exactly that here. They also name the solutions, so do not mention this file before the answers are there.
+
 Turn these five into questions about this exact code:
 
 1. What goes in and what comes out?
@@ -66,7 +68,7 @@ For each answer, check it against the code and give:
 
 - **Correct**, **partly** or **wrong**, with no praise and no softening
 - what the code really does, with `file:line` when there is a file
-- the one concept they are missing, if there is one, in two or three sentences
+- the one concept they are missing, if there is one, in two or three sentences. If `failures.md` has the pattern that prevents this failure, give its name and its link
 
 "I don't know" is a fine answer. Explain that point, then ask them to say it back in one sentence. If an explanation is wrong twice, give a tiny example with real values.
 
