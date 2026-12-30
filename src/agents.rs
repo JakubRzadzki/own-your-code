@@ -79,9 +79,14 @@ pub static AGENTS: [Agent; 7] = [
         // With "args" it starts the program directly, without a shell and without quotes.
         hook: Hook::OwnFile {
             path: "skills/own-your-code/hooks/hooks.json",
-            json: r#"{"hooks": {"PreToolUse": [{"matcher": "Bash|PowerShell", "hooks": [
-                {"type": "command", "command": "PROGRAM", "args": ["hook"], "timeout": 15}
-            ]}]}}"#,
+            json: r#"{"hooks": {
+                "PreToolUse": [{"matcher": "Bash|PowerShell", "hooks": [
+                    {"type": "command", "command": "PROGRAM", "args": ["hook"], "timeout": 15}
+                ]}],
+                "SessionStart": [{"matcher": "startup|resume|clear|fork", "hooks": [
+                    {"type": "command", "command": "PROGRAM", "args": ["hook"], "timeout": 15}
+                ]}]
+            }}"#,
         },
         command: "",
         windows_command: "",

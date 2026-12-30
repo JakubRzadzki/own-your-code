@@ -41,6 +41,10 @@ class DebtTest(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stdout)
         return result.stdout
 
+    def git(self, *words):
+        who = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+        subprocess.run(["git", *who, *words], cwd=self.repo, env=self.env, check=True)
+
     def write(self, path, text):
         file = self.repo / path
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -306,6 +310,74 @@ class DebtTest(unittest.TestCase):
         self.assertIn("it runs | 2 times", self.run_program("review", "--wrong", "2"))
         self.assertIn("it runs | 3 times", self.run_program("review", "--right", "3"))
         self.assertIn("(paid 2026-12-30)", self.list.read_text("utf-8"))
+
+    # At the start of a session
+
+    def start_session(self, **payload):
+        """What Claude Code gets from our hook when a session starts. None if we have nothing to say."""
+        payload = {"hook_event_name": "SessionStart", "source": "startup", "cwd": str(self.repo), **payload}
+        output = self.run_program("hook", cwd=self.home, input=json.dumps(payload), stdin=None)
+        return json.loads(output) if output else None
+
+    def test_a_session_starts_with_what_comes_back_today(self):
+        item = "[ ] 2026-12-01 | medium | `a.py run()` | it runs twice | review 2026-12-30"
+        self.make_list(item, item, item.replace("-30", "-31"))
+        message = self.start_session()
+        self.assertEqual(list(message), ["systemMessage"])  # only the user sees this field
+        self.assertIn("2 things to review in this repository", message["systemMessage"])
+        self.assertNotIn("twice", message["systemMessage"])
+
+    def test_a_session_says_it_once_a_day(self):
+        self.make_list("[ ] 2026-12-01 | medium | `a.py run()` | x | review 2026-12-30")
+        self.today = "2026-12-29"
+        self.assertIsNone(self.start_session())
+        for day in ("2026-12-30", "2026-12-31"):
+            self.today = day
+            self.assertIn("1 thing to review", self.start_session(source="resume")["systemMessage"])
+            self.assertIsNone(self.start_session())
+            self.assertIsNone(self.start_session(cwd=str(self.repo / ".understanding")))
+
+    def test_every_worktree_has_its_own_list(self):
+        item = "[ ] 2026-12-01 | medium | `a.py run()` | x | review 2026-12-30"
+        self.make_list(item)
+        other = self.home / "other tree"
+        self.git("commit", "-q", "--allow-empty", "-m", "start")
+        self.git("worktree", "add", "-q", "--detach", str(other))
+        self.assertIsNone(self.start_session(cwd=str(other)))
+        self.assertIn("1 thing", self.start_session()["systemMessage"])
+        (other / ".understanding").mkdir()
+        (other / ".understanding/debt.md").write_text(f"- {item}\n" * 2, "utf-8")
+        self.assertIn("2 things", self.start_session(cwd=str(other))["systemMessage"])
+
+    def test_a_session_says_nothing_in_quiet_mode(self):
+        self.make_list("[ ] 2026-12-01 | medium | `a.py run()` | x | review 2026-12-30")
+        self.write(".own-your-code.json", '{"mode": "quiet"}')
+        self.git("add", ".own-your-code.json")
+        self.git("commit", "-q", "-m", "quiet")
+        self.assertIsNone(self.start_session())
+        self.git("rm", "-q", ".own-your-code.json")
+        self.git("commit", "-q", "-m", "not quiet")
+        config = self.home / ".own-your-code/config.json"
+        config.parent.mkdir()
+        config.write_text('{"mode": "quiet"}', "utf-8")
+        self.assertIsNone(self.start_session())
+        config.write_text('{"mode": "strict"}', "utf-8")
+        self.assertIsNotNone(self.start_session())
+
+    def test_a_session_starts_as_always_when_there_is_no_list(self):
+        self.assertIsNone(self.start_session())
+        self.assertIsNone(self.start_session(cwd=str(self.home)))
+        self.make_list("[ ] 2026-12-01 | medium | `a.py run()` | x | review 2026-12-30")
+        self.list.write_bytes(b"\xff\xfe")
+        self.assertIsNone(self.start_session())
+        (self.repo / ".understanding/debt.md").unlink()
+        self.list.mkdir()
+        self.assertIsNone(self.start_session())
+
+    def test_a_session_in_cursor_gets_its_empty_answer(self):
+        self.make_list("[ ] 2026-12-01 | medium | `a.py run()` | x | review 2026-12-30")
+        self.assertEqual(self.start_session(cursor_version="3.0"), {})
+        self.assertIsNotNone(self.start_session())  # nobody has seen it yet
 
 
 if __name__ == "__main__":

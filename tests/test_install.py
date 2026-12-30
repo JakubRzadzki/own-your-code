@@ -159,6 +159,13 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(command.parent, self.home / ".own-your-code/bin")
         self.assertIn("own-your-code", self.run_program("--version", program=command))
 
+    def test_claude_code_also_calls_the_program_when_a_session_starts(self):
+        self.install("--agent", "claude")
+        hooks = self.read_json(".claude/skills/own-your-code/hooks/hooks.json")["hooks"]
+        self.assertEqual(hooks["SessionStart"][0]["hooks"], hooks["PreToolUse"][0]["hooks"])
+        # Not in the middle of a session, when Claude Code only shortens it.
+        self.assertNotIn("compact", hooks["SessionStart"][0]["matcher"])
+
     def test_a_second_installation_changes_nothing(self):
         for file, event in SHARED_FILES.values():
             self.write(file, shared_file(event))
@@ -600,7 +607,7 @@ class InstallTest(unittest.TestCase):
         self.install("--agent", "claude,copilot,kiro")
         for path in OWN_FILES:
             text = (self.home / path).read_text("utf-8")
-            self.write(path, text.replace('"type"', '"mine": {"type": "command"}, "type"'))
+            self.write(path, text.replace('"type"', '"mine": {"type": "command"}, "type"', 1))
         self.assertIn("What you have changed stays", self.uninstall())
         for path in OWN_FILES:
             self.assertTrue(self.exists(path), path)

@@ -128,8 +128,7 @@ pub fn review(dir: Option<&Path>) -> Result<(), String> {
         });
         return Ok(());
     }
-    let things = if due.len() == 1 { "thing" } else { "things" };
-    say(&format!("{} {things} to review:\n", due.len()));
+    say(&format!("{} to review:\n", things(due.len())));
     let mut gone = None;
     for item in due {
         let mut hint = "";
@@ -149,6 +148,17 @@ pub fn review(dir: Option<&Path>) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// How many items come back today.
+pub fn due_today(root: &Path) -> usize {
+    let text = read(&root.join(DEBT)).unwrap_or_default();
+    let today = today();
+    reviews(&text).iter().filter(|item| item.day <= today).count()
+}
+
+pub fn things(number: usize) -> String {
+    if number == 1 { "1 thing".to_string() } else { format!("{number} things") }
 }
 
 /// An open item that comes back, like

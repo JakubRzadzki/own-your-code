@@ -1,5 +1,6 @@
 //! The reminder: called before every shell command of an agent, or by git before a commit.
 //! Whatever goes wrong here, the commit or push goes through.
+//! Claude Code also calls it when a session starts.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -59,7 +60,7 @@ enum Caller {
 /// Returns the exit code: 2 stops an agent's command, 1 stops git, 0 lets it through.
 pub fn hook(arguments: &[String]) -> i32 {
     if arguments.iter().any(|argument| argument == "--git") {
-        let Some(pause) = check_in_time(None) else { return 0 };
+        let Some(pause) = in_time(before_git_commit) else { return 0 };
         let _ = writeln!(io::stderr(), "{}", pause.message);
         return 1;
     }
@@ -98,8 +99,14 @@ pub fn read_input() -> Value {
 /// as "stop" for every command.
 pub fn answer(payload: Value) -> i32 {
     let caller = caller_of(&payload);
+    if matches!(caller, Caller::Other) && payload["hook_event_name"] == "SessionStart" {
+        if let Some(line) = in_time(move |git| start_of_session(&payload, git)) {
+            print_json(&json!({"systemMessage": line})); // the user sees this, and the model does not
+        }
+        return 0;
+    }
 
-    match (caller, check_in_time(Some(payload))) {
+    match (caller, in_time(move |git| before_agent_command(&payload, git))) {
         (Caller::Cursor, pause) => {
             // It needs an answer every time, and "{}" means that we have no opinion. Never say
             // "allow": then it may not ask the user for permission anymore.
@@ -160,10 +167,9 @@ fn print_json(json: &Value) {
     let _ = io::stdout().flush();
 }
 
-/// Checks the commit in a thread of its own. None means that nothing has to wait, that the check
-/// has a bug, or that it hangs: agents stop a hook after 15 seconds, and Copilot then blocks the
-/// command. `payload` comes from an agent. Without it, git is asking.
-fn check_in_time(payload: Option<Value>) -> Option<Pause> {
+/// Runs a check in a thread of its own. None means that there is nothing to say, that the check has
+/// a bug, or that it hangs: agents stop a hook after 15 seconds, and Copilot then blocks the command.
+fn in_time<T: Send + 'static>(check: impl FnOnce(&Git) -> Option<T> + Send + 'static) -> Option<T> {
     // Without this, a bug would print a crash report into the agent's conversation.
     panic::set_hook(Box::new(|_| {}));
     let active: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
@@ -172,14 +178,10 @@ fn check_in_time(payload: Option<Value>) -> Option<Pause> {
     let _ = thread::Builder::new().spawn(move || {
         let git =
             Git { child: worker_child, deadline: Some(Instant::now() + Duration::from_secs(7)) };
-        let pause = match payload {
-            Some(payload) => before_agent_command(&payload, &git),
-            None => before_git_commit(&git),
-        };
-        let _ = sender.send(pause);
+        let _ = sender.send(check(&git));
     });
     match receiver.recv_timeout(Duration::from_secs(7)) {
-        Ok(pause) => pause,
+        Ok(result) => result,
         Err(_) => {
             if let Ok(mut slot) = active.lock()
                 && let Some(mut child) = slot.take()
@@ -190,6 +192,25 @@ fn check_in_time(payload: Option<Value>) -> Option<Pause> {
             None
         }
     }
+}
+
+/// What the user should hear when a session starts: how much comes back for a review today. Once a
+/// day is enough.
+fn start_of_session(payload: &Value, git: &Git) -> Option<String> {
+    let repo = Repository::at(&folder_from(payload), git)?;
+    let due = debt::due_today(&repo.root);
+    if due == 0 || mode_of(&committed_settings(&repo.root, "HEAD", git)?) == Mode::Quiet {
+        return None;
+    }
+    let today = today().to_string();
+    if read(&repo.told).ok()? == today {
+        return None;
+    }
+    files::write(&repo.told, today.as_bytes()).ok()?;
+    Some(format!(
+        "own-your-code: {} to review in this repository. Say \"review my understanding debt\".",
+        debt::things(due)
+    ))
 }
 
 fn before_agent_command(payload: &Value, git: &Git) -> Option<Pause> {
@@ -397,7 +418,7 @@ impl Git {
     }
 }
 
-/// The repository, and our two files in its .git folder. There they are never committed and never
+/// The repository, and our three files in its .git folder. There they are never committed and never
 /// show up in git status.
 pub struct Repository {
     pub root: PathBuf,
@@ -406,6 +427,8 @@ pub struct Repository {
     seen: PathBuf,
     /// What the last pause in strict mode was about.
     paused: PathBuf,
+    /// The day on which a session last started with what comes back for a review.
+    told: PathBuf,
 }
 
 impl Repository {
@@ -414,8 +437,9 @@ impl Repository {
         let question = "rev-parse --show-toplevel --git-common-dir --git-path own-your-code-paused";
         let answer = git.run(folder, question, &[])?;
         let mut paths = answer.lines().map(|path| folder.join(path));
-        let (root, shared) = (paths.next()?, paths.next()?);
-        Some(Repository { root, seen: shared.join("own-your-code-seen"), paused: paths.next()? })
+        let (root, shared, paused) = (paths.next()?, paths.next()?, paths.next()?);
+        let told = paused.with_file_name("own-your-code-told");
+        Some(Repository { root, seen: shared.join("own-your-code-seen"), paused, told })
     }
 }
 
@@ -430,6 +454,12 @@ pub fn committed_settings(root: &Path, commit: &str, git: &Git) -> Option<Value>
     serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
+/// The mode in a repository with these settings.
+fn mode_of(settings: &Value) -> Mode {
+    let mode = settings["mode"].as_str().and_then(Mode::from_name);
+    mode.unwrap_or_else(|| Config::load().unwrap_or_default().mode)
+}
+
 /// Decides if the commit or push has to wait, and remembers that. Returns the mode and the risky
 /// places.
 fn check(repo: &Repository, commit: &Commit, git: &Git) -> Option<(Mode, Risks)> {
@@ -441,8 +471,7 @@ fn check(repo: &Repository, commit: &Commit, git: &Git) -> Option<(Mode, Risks)>
     let new_settings = pushes.iter().find(|push| push.has_new_settings(&seen));
     let version = new_settings.map_or("HEAD", |push| &push.base);
     let settings = committed_settings(&repo.root, version, git)?;
-    let own_mode = Config::load().unwrap_or_default().mode;
-    let mode = settings["mode"].as_str().and_then(Mode::from_name).unwrap_or(own_mode);
+    let mode = mode_of(&settings);
     if mode == Mode::Quiet {
         return None;
     }

@@ -256,7 +256,7 @@ impl Draft {
             }
             if fs::canonicalize(&file).is_ok_and(|file| self.needed.contains(&file)) {
                 self.new.files.insert(file, written); // another agent gets here through a link
-            } else if written.contains(&now) || is_only_our_hook(&file) {
+            } else if written.contains(&now) || has_only_our_hooks(&file) {
                 files.push(file);
             } else {
                 self.keep(LEFT_OVER, &file);
@@ -647,12 +647,24 @@ fn has_hook(agent: &Agent) -> bool {
     }
 }
 
-/// Is this a file with one hook, and is it ours? Then it goes away even if somebody has changed it,
-/// because without our program it is of no use. Kiro writes to it when you switch the hook off.
-fn is_only_our_hook(file: &Path) -> bool {
+/// Is this a file with hooks, and are all of them ours? Then it goes away even if somebody has
+/// changed it, because without our program it is of no use. Kiro writes to it when you switch the
+/// hook off.
+fn has_only_our_hooks(file: &Path) -> bool {
     let text = fs::read_to_string(file).unwrap_or_default();
-    // Every hook has a "type".
-    json_file::calls_us(&text) && text.matches("\"type\"").count() == 1
+    json_file::calls_us(&text) && serde_json::from_str(&text).is_ok_and(|json| all_ours(&json))
+}
+
+/// Does every hook in here start our program? Every hook has a "type".
+fn all_ours(json: &Value) -> bool {
+    match json {
+        Value::Object(fields) => {
+            let is_ours = || json_file::calls_us(&json.to_string());
+            (!fields.contains_key("type") || is_ours()) && fields.values().all(all_ours)
+        }
+        Value::Array(items) => items.iter().all(all_ours),
+        _ => true,
+    }
 }
 
 /// Is this one of our skills, or our plugin, in whatever version?
