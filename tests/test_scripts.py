@@ -643,7 +643,10 @@ class RealReleaseTest(unittest.TestCase):
         self.run_script(f"install --agent {everybody} --yes")
         program = self.home / ".own-your-code/bin" / ("own-your-code.exe" if WINDOWS else "own-your-code")
         status = self.check([program, "status"])
-        self.assertEqual(status.count(" installed"), 7)
+        # One line for each agent. The first line also says "installed", with the date.
+        agents = re.findall(r"^\S.* installed(?:, skills only)?$", status, re.MULTILINE)
+        self.assertEqual(len(agents), 7, status)
+        self.assertRegex(status, r"^own-your-code \S+, installed on \d{4}-\d\d-\d\d\n")
         self.assertNotIn("Not up to date", status)
         self.check([program, "uninstall", "--yes"])
         left = [name for name in os.listdir(self.home) if name != "AppData"]  # PowerShell makes it
