@@ -1,6 +1,7 @@
 //! What counts as high risk: patterns for changed lines, and for the files they are in.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use regex::Regex;
 use serde_json::Value;
@@ -28,7 +29,7 @@ const COMMENT: &str = r#"^\s*(#[^\[!]|#\s*$|//|/\*|\*\s|--\s|<!--)"#;
 
 /// What to ask about each label where no agent is around to ask about the code itself.
 const QUESTIONS: [(&str, &str); 13] = [
-    ("writes or deletes data", "What is in there if this runs twice, or stops halfway?"),
+    (WRITES_DATA, "What is in there if this runs twice, or stops halfway?"),
     (
         "joins, deduplicates or aggregates",
         "Which rows disappear or double when a key is missing or duplicated?",
@@ -57,6 +58,8 @@ pub fn question_about(label: &str) -> &'static str {
     question.map_or(OTHER_QUESTION, |(_, question)| question)
 }
 
+const WRITES_DATA: &str = "writes or deletes data";
+
 /// These two need more than one line, so reminder.rs finds them.
 pub const WEAKENS_TEST: &str = "weakens a test";
 pub const ADDS_PACKAGE: &str = "adds a package";
@@ -73,7 +76,7 @@ const MAX_LINE: usize = 2000;
 /// Every pattern has a line that shows it in tests/samples.
 const RISKY_LINES: [(&str, &str); 8] = [
     (
-        "writes or deletes data",
+        WRITES_DATA,
         r#"(?x)
         # SQL
         (?i: \b( insert\s+(into|overwrite) | delete\s+from | merge\s+into | truncate\s+table
@@ -276,7 +279,7 @@ const RISKY_FILES: [(&str, &str, &str); 5] = [
         r"(?i)deploy|publish|gh\s+release",
     ),
     // Only in Python (Django), because in JavaScript this also saves what a canvas looks like.
-    ("writes or deletes data", "*.py", r"\.(save|delete)\(\)"),
+    (WRITES_DATA, "*.py", r"\.(save|delete)\(\)"),
 ];
 
 /// What a line of a test can do.
@@ -300,6 +303,8 @@ pub struct Rules {
     turns_test_off: Regex,
     checks: Regex,
     custom: Vec<(String, Regex)>,
+    /// Labels that the project does not want to hear about.
+    off: HashSet<String>,
 }
 
 impl Rules {
@@ -324,6 +329,9 @@ impl Rules {
                 Some((label.to_string(), Regex::new(raw).ok()?))
             })
             .collect();
+        let off = project["off"].as_array().into_iter().flatten();
+        let off: HashSet<String> =
+            off.filter_map(|label| label.as_str().map(String::from)).collect();
         let mut tests = paths(TESTS);
         tests.push(pattern(TEST_CLASSES));
         Rules {
@@ -334,13 +342,20 @@ impl Rules {
             comment: pattern(COMMENT),
             harmless: pattern(HARMLESS),
             files: RISKY_FILES
+                .into_iter()
+                .filter(|(label, _, _)| !off.contains(*label))
                 .map(|(label, files, line)| (label, paths(files), pattern(line)))
-                .into(),
-            lines: RISKY_LINES.map(|(label, line)| (label, pattern(line))).into(),
+                .collect(),
+            lines: RISKY_LINES
+                .into_iter()
+                .filter(|(label, _)| !off.contains(*label))
+                .map(|(label, line)| (label, pattern(line)))
+                .collect(),
             two_lines: pattern(TWO_LINES),
             turns_test_off: pattern(TURNS_TEST_OFF),
             checks: pattern(CHECKS),
             custom,
+            off,
         }
     }
 
@@ -352,6 +367,11 @@ impl Rules {
     /// The project itself looks for this line. That is stronger than what we think about it.
     pub fn is_wanted(&self, path: &str, text: &str) -> bool {
         self.is_high(path) || self.custom.iter().any(|(_, line)| line.is_match(text))
+    }
+
+    /// The project does not want to hear about this kind of risk.
+    pub fn is_off(&self, label: &str) -> bool {
+        self.off.contains(label)
     }
 
     /// The project does not want to hear about this file.
@@ -418,8 +438,9 @@ impl Rules {
     pub fn risk_of_two(&self, path: &str, lines: &str) -> Option<Cow<'static, str>> {
         let is_risky = self.two_lines.is_match(lines)
             && !lines.lines().any(|line| self.comment.is_match(line))
-            && !self.is_ignored(path);
-        is_risky.then_some(Cow::Borrowed("writes or deletes data"))
+            && !self.is_ignored(path)
+            && !self.is_off(WRITES_DATA);
+        is_risky.then_some(Cow::Borrowed(WRITES_DATA))
     }
 }
 
@@ -442,7 +463,7 @@ pub fn validate_settings(text: &str) -> Vec<String> {
     };
 
     let mut warnings = Vec::new();
-    let known = ["mode", "high", "ignore", "notes", "patterns"];
+    let known = ["mode", "high", "ignore", "off", "notes", "patterns"];
     for key in object.keys() {
         if !known.contains(&key.as_str()) {
             warnings.push(format!(".own-your-code.json: unknown key \"{key}\""));
@@ -474,6 +495,22 @@ pub fn validate_settings(text: &str) -> Vec<String> {
                             _ => {}
                         }
                     }
+                }
+            }
+        }
+    }
+    if let Some(off) = object.get("off") {
+        let labels = QUESTIONS.map(|(label, _)| Value::from(label));
+        match off.as_array() {
+            None => {
+                warnings.push(".own-your-code.json: \"off\" must be a list of labels.".to_string())
+            }
+            Some(items) => {
+                let known = labels.each_ref().map(Value::to_string).join(", ");
+                for item in items.iter().filter(|item| !labels.contains(item)) {
+                    warnings.push(format!(
+                        ".own-your-code.json: \"off\" has an unknown label {item}. Use one of these: {known}"
+                    ));
                 }
             }
         }
@@ -552,8 +589,6 @@ fn path_pattern(text: &str) -> Option<Regex> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
-
     use super::*;
 
     #[test]

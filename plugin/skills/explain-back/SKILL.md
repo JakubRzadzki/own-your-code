@@ -20,7 +20,7 @@ Reply in the language the user writes in. Keep it short; they are often on a dea
 
 Read the surrounding code too. A changed join cannot be judged without knowing the keys on both sides.
 
-If the repository has `.own-your-code.json`, follow it: paths under `high` are always high risk, paths under `ignore` are always low, and `notes` holds facts about the project to use in your questions.
+If the repository has `.own-your-code.json`, follow it: paths under `high` are always high risk, paths under `ignore` are always low, a kind of risk under `off` does not make code high risk, and `notes` holds facts about the project to use in your questions.
 
 ## 2. Sort it by risk
 

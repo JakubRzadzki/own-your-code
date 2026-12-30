@@ -477,6 +477,50 @@ class RemindTest(unittest.TestCase):
         self.write("job.py", RISKY)
         self.assertEqual(self.hook().returncode, 0)
 
+    def test_a_project_can_switch_off_a_label(self):
+        self.commit({"requirements.txt": "flask\n", "test_a.py": "assert total(2) == 4\n"})
+        changes = {
+            "calculates money": {"shop.py": "price = 2\n"},
+            "writes or deletes data": {"job.py": RISKY, "sql.py": 'q = """\nUPDATE a\nSET b = 1\n"""\n'},
+            "changes infrastructure": {"main.tf": "count = 2\n"},
+            "weakens a test": {"test_a.py": "total(2)\n"},
+            # Without a look at the packages, this name would handle access.
+            "adds a package": {"requirements.txt": "flask\nrequests-oauthlib\n"},
+        }
+        for label, files in changes.items():
+            with self.subTest(label):
+                for name, text in files.items():
+                    self.write(name, text)
+                self.set_project("{}")
+                self.assertIn(label, self.run_program([PROGRAM, "check"]).stdout)
+                self.set_project(json.dumps({"off": [label]}))
+                self.assertEqual(self.hook().returncode, 0)
+                whole_files = self.run_program([PROGRAM, "check", *files])
+                self.assertIn("No high-risk changes found.", whole_files.stdout)
+                self.git("add", ".")
+                self.git("commit", "-m", "x")
+
+    def test_other_labels_count_when_one_is_off(self):
+        self.write("shop.py", "price = eval(text)\n")
+        self.assertIn("shop.py:1 calculates money", self.hook().stderr)
+        self.set_project('{"off": ["calculates money"]}')
+        self.write("shop.py", "price = eval(answer)\n")
+        self.assertIn("shop.py:1 trusts outside input", self.hook().stderr)
+
+    def test_a_wrong_off_changes_nothing(self):
+        for number, off in enumerate(('"calculates money"', '["calculates"]', "[1, null]", "{}")):
+            with self.subTest(off):
+                self.set_project(f'{{"off": {off}}}')
+                self.write("shop.py", f"price = {number}\n")
+                self.assertIn("calculates money", self.hook().stderr)
+                result = self.run_program([PROGRAM, "check"])
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('"off"', result.stderr)
+        self.set_project('{"off": ["calculates"]}')
+        self.assertIn('"calculates money"', self.run_program([PROGRAM, "check"]).stderr)
+        self.set_project('{"off": ["calculates money", "adds a package"]}')
+        self.assertEqual(self.run_program([PROGRAM, "check"]).stderr, "")
+
     def test_understands_payloads_of_other_agents(self):
         payloads = [
             {"toolName": "bash", "toolArgs": json.dumps({"command": COMMIT})},

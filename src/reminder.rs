@@ -572,8 +572,12 @@ fn find_risky_lines(
         let net = balance[line.text.trim_end()];
         line.path == SETTINGS || (net > 0 && line.is_added) || (net < 0 && !line.is_added)
     });
-    risky.extend(weaker.map(|line| (line, WEAKENS_TEST.to_string())));
-    risky.extend(added.into_iter().map(|line| (line, ADDS_PACKAGE.to_string())));
+    if !rules.is_off(WEAKENS_TEST) {
+        risky.extend(weaker.map(|line| (line, WEAKENS_TEST.to_string())));
+    }
+    if !rules.is_off(ADDS_PACKAGE) {
+        risky.extend(added.into_iter().map(|line| (line, ADDS_PACKAGE.to_string())));
+    }
     Some(risky)
 }
 
@@ -1094,7 +1098,8 @@ pub fn check_cli(paths: &[PathBuf], staged: bool, dir: Option<&Path>) -> Result<
                 if docstrings.contains_key(&number) {
                     continue;
                 }
-                if added.iter().any(|package| package.line == number) {
+                let is_new = added.iter().any(|package| package.line == number);
+                if is_new && !rules.is_off(ADDS_PACKAGE) {
                     findings.push((format!("{display}:{number}"), ADDS_PACKAGE.to_string()));
                 }
                 let is_package = packages.iter().any(|package| package.line == number);
