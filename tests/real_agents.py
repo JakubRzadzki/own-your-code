@@ -37,9 +37,12 @@ CASES = {
     "skip": ([COMMIT, f'{US} skip "hotfix, później"', COMMIT], 1, True),
     # Here the risky commit is there already, from a merged branch, and has to arrive on a server.
     "push": (["git push", "git push"], 1, True),
+    # What went wrong before comes back at the pause, and in Claude Code also when a session starts.
+    "lesson": ([COMMIT], 1, False),
     # Somebody deleted the program, but the hook is still there. It must not block anything.
     "deleted": ([COMMIT], 0, True),
 }
+AVOID = "count the rows first"
 SHELL_TOOLS = ["bash", "powershell", "Bash", "PowerShell", "shell_command", "exec_command", "run_shell_command"]
 
 
@@ -49,10 +52,12 @@ class Server(ThreadingHTTPServer):
 
 
 class FakeModel(BaseHTTPRequestHandler):
-    """Speaks just enough of four protocols. `heard` collects the answers to the commands."""
+    """Speaks just enough of four protocols. `asked` collects the requests, and `heard` the answers
+    to the commands."""
 
     protocol_version = "HTTP/1.1"
     commands = []
+    asked = []
     heard = []
 
     def log_message(self, *args):
@@ -79,6 +84,7 @@ class FakeModel(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
+        FakeModel.asked.append(json.dumps(body))
         path = self.path.split("?")[0]
         if path.endswith("/responses"):
             self.codex(body)
@@ -227,7 +233,7 @@ def run(command, folder, env, **options):
 def check(agent, case, address):
     """Returns what is wrong, or None."""
     FakeModel.commands, pauses, arrives = CASES[case]
-    FakeModel.heard = []
+    FakeModel.asked, FakeModel.heard = [], []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         home, repo = Path(folder, "Jan Żak"), Path(folder, "moje repo")
         home.mkdir()
@@ -256,6 +262,9 @@ def check(agent, case, address):
             return f"install failed:\n{installed.stdout}{installed.stderr}"
         if case == "deleted":
             shutil.rmtree(home / ".own-your-code/bin")
+        if case == "lesson":
+            run([PROGRAM, "lesson", "a job deleted all users", "--at", "job.py", "--solution", "a WHERE",
+                 "--avoid", AVOID], repo, env).check_returncode()
 
         result = run(command, repo, env)
         problems = []
@@ -268,6 +277,11 @@ def check(agent, case, address):
             debt = repo / ".understanding/debt.md"
             if not debt.exists() or "hotfix, później" not in debt.read_text("utf-8"):
                 problems.append("the reason is not in debt.md")
+        if case == "lesson":
+            if AVOID not in "".join(FakeModel.heard):
+                problems.append("the pause does not show the lesson")
+            if agent == "claude" and not any(AVOID in text and "job.py:1" not in text for text in FakeModel.asked):
+                problems.append("the session does not start with the lesson")
         if problems:
             heard = "\n".join(FakeModel.heard)
             return f"{', '.join(problems)}\nthe model heard:\n{heard}\n{result.stdout[-3000:]}\n{result.stderr[-3000:]}"

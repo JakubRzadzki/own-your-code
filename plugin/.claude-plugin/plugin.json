@@ -1,7 +1,7 @@
 {
   "name": "own-your-code",
   "version": "0.7.0",
-  "description": "Understand AI-written code before you ship it: plan first, explain it back, track what you still don't understand, and keep project notes.",
+  "description": "Understand AI-written code before you ship it: plan first, explain it back, learn how production code fails, write down what went wrong, and keep project notes.",
   "author": {
     "name": "Jakub Rządzki",
     "url": "https://github.com/JakubRzadzki"

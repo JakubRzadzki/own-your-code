@@ -39,7 +39,7 @@ Show the result as one line per file or function: name, risk, and the reason in 
 
 ## 3. Ask
 
-First read the parts of [failures.md](failures.md) about the kinds of risk in this change. They say how such code usually fails, so look for exactly that here. They also name the solutions, so do not mention this file before the answers are there.
+First read the parts of [failures.md](failures.md) about the kinds of risk in this change. They say how such code usually fails, so look for exactly that here. They also name the solutions, so do not mention this file before the answers are there. If the repository has `.understanding/lessons.md`, it says what went wrong here before, and that can happen again.
 
 Turn these five into questions about this exact code:
 
@@ -97,5 +97,7 @@ End with one of these:
 - **Ready with debt**: only medium-risk parts are unclear. Offer to record them with the `understanding-debt` skill.
 
 When it is ready, offer to turn their answers into a short pull request description: what it does, how it can fail, what the reviewer should look at. Use their words and fix only the facts. The reviewer then reads what the author understood, not what the AI claims.
+
+If a bug in this session took more than one try, offer to write it down with the `session-notes` skill, so that it does not come back.
 
 It is the developer's decision. If they want to ship anyway, say in one line what stays unexplained and do what they ask. Do not block or lecture.

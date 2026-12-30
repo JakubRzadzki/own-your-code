@@ -1,5 +1,5 @@
-//! What people missed, explained and skipped: .understanding/history.tsv and its summary. It shows
-//! them which kind of risk they miss most.
+//! What failed, and what people missed, explained and skipped: .understanding/history.tsv and its
+//! summary. It shows them with which kind of risk they have the most trouble.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
@@ -15,7 +15,7 @@ use crate::say;
 
 const HISTORY: &str = ".understanding/history.tsv";
 /// The columns of the summary.
-const EVENTS: [&str; 3] = ["missed", "explained", "skipped"];
+const EVENTS: [&str; 4] = ["failed", "missed", "explained", "skipped"];
 
 /// Writes down what happened to code with these kinds of risk, with one line for each of them. If
 /// that does not work, it is no reason to stop anything.
@@ -66,7 +66,7 @@ fn lines_of(code: &str, name: &str) -> Range<usize> {
     start.map_or(whole_file, |start| start + 1..start + 2 + below(start))
 }
 
-/// How often each kind of risk was missed, explained and skipped in the last 90 days.
+/// How often each kind of risk failed, or was missed, explained or skipped, in the last 90 days.
 pub fn last_90_days(root: &Path) -> Result<BTreeMap<String, [usize; EVENTS.len()]>, String> {
     let text = read(&root.join(HISTORY))?;
     let start = today() - Days::new(90);
@@ -82,20 +82,20 @@ pub fn last_90_days(root: &Path) -> Result<BTreeMap<String, [usize; EVENTS.len()
     Ok(kinds)
 }
 
-/// Sums up the last 90 days. What somebody missed most comes first.
+/// Sums up the last 90 days. What failed or was missed most comes first.
 pub fn stats(dir: Option<&Path>) -> Result<(), String> {
     let kinds = last_90_days(&root_of(dir))?;
     if kinds.is_empty() {
-        say("Nothing was missed, explained or skipped in the last 90 days.");
+        say("Nothing failed, and nothing was missed, explained or skipped in the last 90 days.");
         return Ok(());
     }
 
     let mut kinds: Vec<_> = kinds.into_iter().collect();
-    kinds.sort_by_key(|(_, [missed, ..])| Reverse(*missed));
-    say("The last 90 days. The kind of risk that you missed most comes first:\n");
-    say("missed  explained  skipped");
-    for (kind, [missed, explained, skipped]) in kinds {
-        say(&format!("{missed:>6}  {explained:>9}  {skipped:>7}  {kind}"));
+    kinds.sort_by_key(|(_, [failed, missed, ..])| Reverse(failed + missed));
+    say("The last 90 days. The kind of risk that failed or that you missed most comes first:\n");
+    say("failed  missed  explained  skipped");
+    for (kind, [failed, missed, explained, skipped]) in kinds {
+        say(&format!("{failed:>6}  {missed:>6}  {explained:>9}  {skipped:>7}  {kind}"));
     }
     Ok(())
 }

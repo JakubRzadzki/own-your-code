@@ -83,7 +83,7 @@ pub static AGENTS: [Agent; 7] = [
                 "PreToolUse": [{"matcher": "Bash|PowerShell", "hooks": [
                     {"type": "command", "command": "PROGRAM", "args": ["hook"], "timeout": 15}
                 ]}],
-                "SessionStart": [{"matcher": "startup|resume|clear|fork", "hooks": [
+                "SessionStart": [{"matcher": "startup|resume|clear|compact|fork", "hooks": [
                     {"type": "command", "command": "PROGRAM", "args": ["hook"], "timeout": 15}
                 ]}]
             }}"#,

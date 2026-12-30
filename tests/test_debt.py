@@ -18,6 +18,13 @@ WINDOWS = os.name == "nt"
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / "target/debug" / ("own-your-code.exe" if WINDOWS else "own-your-code")
 HEADING = "# Understanding debt\n\n"
+LESSON = """
+## 2026-12-30 a retry paid the user twice
+
+- Where: `refunds.py refund()`
+- Solution: every refund has an idempotency key
+- Avoid: run every test that moves money twice
+"""
 REFUND = "def refund(user):\n    pay(user)\n"
 
 # In each of these files, clean() deletes data, and everything around it is about passwords.
@@ -111,6 +118,7 @@ class DebtTest(unittest.TestCase):
         subprocess.run(["git", "init", "-q", str(self.repo)], env=self.env, check=True)
         self.today = "2026-12-30"
         self.list = self.repo / ".understanding/debt.md"
+        self.lessons = self.repo / ".understanding/lessons.md"
 
     def run_program(self, *arguments, cwd=None, code=0, **options):
         """Runs own-your-code and returns everything it prints."""
@@ -474,7 +482,7 @@ class DebtTest(unittest.TestCase):
         config.parent.mkdir(exist_ok=True)
         config.write_text('{"mode": "strict"}', "utf-8")
         payload = {"tool_input": {"command": "git add . && git commit -m x"}, "cwd": str(self.repo)}
-        self.run_program("hook", cwd=self.home, code=2, input=json.dumps(payload), stdin=None)
+        return self.run_program("hook", cwd=self.home, code=2, input=json.dumps(payload), stdin=None)
 
     def test_explained_and_skip_write_down_the_kinds_of_risk(self):
         self.write("a.py", 'db.execute("DELETE FROM a")\ncheck_password(user)\n')
@@ -528,15 +536,17 @@ class DebtTest(unittest.TestCase):
         old, new = "2026-09-30", "2026-10-01"  # 91 and 90 days ago
         self.write(".understanding/history.tsv", "date\tevent\tkind of risk\r\n" + "".join(f"{line}\r\n" for line in (
             f"{old}\tmissed\thandles money", f"{new}\tmissed\tuses AI", "2026-12-30\tmissed\tuses AI",
+            "2026-12-30\tfailed\tuses AI", *["2026-12-30\tfailed\twrites data"] * 4,
             "2026-12-30\texplained\thandles money", "2026-12-29\texplained\thandles money", "2026-12-28\tskipped\tuses AI",
             "2026-12-28\tmissed\tour own kind", "yesterday\tmissed\tuses AI", "2026-12-28\tthought about\tuses AI", "", "x",
         )))
         output = self.run_program("stats")
-        rows = [line.split(maxsplit=3) for line in output.splitlines() if line.strip()[:1].isdigit()]
+        rows = [line.split(maxsplit=4) for line in output.splitlines() if line.strip()[:1].isdigit()]
         self.assertEqual(rows, [
-            ["2", "0", "1", "uses AI"], ["1", "0", "0", "our own kind"], ["0", "2", "0", "handles money"],
+            ["4", "0", "0", "0", "writes data"], ["1", "2", "0", "1", "uses AI"], ["0", "1", "0", "0", "our own kind"],
+            ["0", "0", "2", "0", "handles money"],
         ])
-        self.assertRegex(output, r"(?m)^ *missed +explained +skipped")
+        self.assertRegex(output, r"(?m)^ *failed +missed +explained +skipped")
         self.today = "2027-06-01"
         self.assertIn("Nothing", self.run_program("stats"))
 
@@ -557,10 +567,11 @@ class DebtTest(unittest.TestCase):
         self.assertIn("own-your-code learn money", output)
         self.assertEqual(self.run_program("learn", cwd=self.home), output)  # also without a repository
 
-    def test_learn_begins_with_what_was_missed_most(self):
-        for kind, day in (("calculates money", "12-01"), ("calculates money", "12-02"), ("other", "12-03"),
-                          ("weakens a test", "01-01"), ("our own kind", "12-04")):
-            self.write_history(f"2026-{day}\tmissed\t{kind}", f"2026-{day}\texplained\tdeploys or publishes")
+    def test_learn_begins_with_what_failed_or_was_missed_most(self):
+        for event, kind, day in (("missed", "calculates money", "12-01"), ("failed", "calculates money", "12-02"),
+                                 ("missed", "other", "12-03"), ("missed", "weakens a test", "01-01"),
+                                 ("failed", "our own kind", "12-04")):
+            self.write_history(f"2026-{day}\t{event}\t{kind}", f"2026-{day}\texplained\tdeploys or publishes")
         self.assertEqual(
             self.kinds()[:3], [("2", "calculates money"), ("1", "other"), ("", "changes what own-your-code checks")]
         )
@@ -597,6 +608,194 @@ class DebtTest(unittest.TestCase):
         unknown = self.run_program("learn", "coffee", code=1)
         self.assertIn("coffee", unknown)
         self.assertIn("calculates money", unknown)
+
+    # Write down what went wrong
+
+    def lesson(self, what="a retry paid the user twice", at="refunds.py refund()",
+               solution="every refund has an idempotency key", avoid="run every test that moves money twice", **options):
+        return self.run_program("lesson", what, "--at", at, "--solution", solution, "--avoid", avoid, **options)
+
+    def test_lesson_writes_down_what_went_wrong(self):
+        self.write("refunds.py", REFUND + "    db.execute('UPDATE users SET paid = 1')\n")
+        output = self.lesson()
+        self.assertEqual(self.lessons.read_text("utf-8"), f"# Lessons\n{LESSON}")
+        self.assertEqual(len(output.splitlines()), 1)
+        self.assertIn("lessons.md", output)
+        self.assertNotIn("no file", output)
+        self.assertEqual(
+            self.events(), ["2026-12-30\tfailed\tcalculates money", "2026-12-30\tfailed\twrites or deletes data"]
+        )
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=self.repo, env=self.env, capture_output=True)
+        self.assertEqual(status.stdout, b"?? refunds.py\n")
+
+    def test_lesson_adds_to_the_file(self):
+        self.write("pay/refunds.py", REFUND)
+        old = "# Lessons\n\nMy own words.\n\n## 2026-12-01 old\n\n- Avoid: x"  # without a line end
+        self.write(".understanding/lessons.md", old)
+        self.lesson(at="refunds.py:2 refund()", cwd=self.repo / "pay")
+        self.assertEqual(self.lessons.read_text("utf-8"), old + "\n" + LESSON.replace("refunds", "pay/refunds"))
+
+    def test_lesson_keeps_every_part_on_its_line(self):
+        self.assertIn("no file a.py", self.lesson("- it\n# broke", "`a.py` run()", "a | b\n\n- Avoid: c", " - d\ne "))
+        self.assertEqual(self.lessons.read_text("utf-8"), """# Lessons
+
+## 2026-12-30 - it # broke
+
+- Where: `a.py run()`
+- Solution: a / b - Avoid: c
+- Avoid: - d e
+""")
+
+    def test_lesson_needs_all_its_parts(self):
+        self.write("refunds.py", REFUND)
+        parts = ["--at", "refunds.py refund()", "--solution", "x", "--avoid", "y"]
+        for start in (0, 2, 4):
+            self.run_program("lesson", "it broke", *parts[:start], *parts[start + 2:], code=2)
+        self.run_program("lesson", *parts, code=2)
+        for blank in ("what", "at", "solution", "avoid"):
+            self.assertIn("own-your-code lesson", self.lesson(**{blank: " "}, code=1))
+        self.assertFalse(self.lessons.exists())
+        self.assertIn("Not inside a Git repository", self.lesson(cwd=self.home, code=1))
+
+    def test_lesson_lists_them(self):
+        self.assertIn("No lessons yet", self.run_program("lesson"))
+        self.write("refunds.py", REFUND)
+        self.lesson()
+        self.today = "2026-12-31"
+        self.lesson("the job ran on the wrong day", "jobs/load.py", "it takes the day as an argument", "test it on the first of a month")
+        self.assertEqual(self.run_program("lesson"), """\
+2026-12-31  the job ran on the wrong day
+  Where     jobs/load.py
+  Solution  it takes the day as an argument
+  Avoid     test it on the first of a month
+
+2026-12-30  a retry paid the user twice
+  Where     refunds.py refund()
+  Solution  every refund has an idempotency key
+  Avoid     run every test that moves money twice
+
+""")
+
+    def test_lesson_reads_what_an_agent_wrote(self):
+        self.write(".understanding/lessons.md", """# Lessons
+
+- Avoid: this is not in a lesson
+
+## it has no date
+* **Where:** `a.py`
+* **Avoid**: first
+Some more text.
+
+## 2026-12-30: with a colon
+
+- solution: second
+""".replace("\n", "\r\n"))
+        self.assertEqual(self.run_program("lesson"), """\
+2026-12-30  with a colon
+  Solution  second
+
+            it has no date
+  Where     a.py
+  Avoid     first
+
+""")
+
+    # The agent learns from it
+
+    def context(self, **payload):
+        """What the agent gets from us when a session starts."""
+        message = self.start_session(**payload)
+        if message is None:
+            return None
+        self.assertEqual(list(message), ["hookSpecificOutput"])  # nothing for the user
+        self.assertEqual(message["hookSpecificOutput"].pop("hookEventName"), "SessionStart")
+        self.assertEqual(list(message["hookSpecificOutput"]), ["additionalContext"])
+        return message["hookSpecificOutput"]["additionalContext"]
+
+    def test_an_agent_starts_with_the_lessons(self):
+        self.write("refunds.py", REFUND)
+        self.lesson()
+        for source in ("startup", "startup", "resume", "clear", "compact"):
+            context = self.context(source=source)
+            self.assertIn(
+                "\n- refunds.py refund(): a retry paid the user twice. Avoid: run every test that moves money twice", context
+            )
+            self.assertNotIn("idempotency", context)  # the solution is in the code already
+
+    def test_an_agent_gets_only_a_few_short_lessons(self):
+        for number in range(12):
+            self.lesson(f"mistake {number}", avoid="x" * 1000)
+        context = self.context()
+        lines = [line for line in context.splitlines() if line.startswith("- ")]
+        self.assertEqual([re.search(r"mistake (\d+)", line)[1] for line in lines], [str(n) for n in range(11, 1, -1)])
+        self.assertLess(max(map(len, lines)), 320)
+        self.lesson("a long story " * 100, avoid="count the rows")
+        self.assertRegex(self.context(), r"a long story.{,200}…\. Avoid: count the rows\n")
+
+    def test_an_agent_hears_of_a_review_and_the_lessons(self):
+        self.make_list("[ ] 2026-12-01 | medium | `a.py run()` | x | review 2026-12-30")
+        self.lesson()
+        self.assertIsNotNone(self.context(source="compact"))  # in the middle of the work, nobody wants a review
+        self.assertEqual(sorted(self.start_session()), ["hookSpecificOutput", "systemMessage"])
+        self.assertIsNotNone(self.context())  # the reminder comes once a day, the lessons always
+
+    def test_lessons_in_git_do_not_count(self):
+        self.write("refunds.py", REFUND + "db.execute('DELETE FROM refunds')\n")
+        self.lesson()
+        self.assertIsNotNone(self.context())
+        self.git("add", "-f", ".understanding/lessons.md")  # now it can come from somebody else
+        self.assertIsNone(self.context())
+        self.assertNotIn("a retry", self.pause())
+        self.assertIn("a retry", self.run_program("lesson"))
+
+    def test_lessons_in_git_do_not_count_under_another_name(self):
+        self.lesson()
+        self.assertIsNotNone(self.context())
+        empty = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+        # On Windows and macOS this is the same file.
+        self.git("update-index", "--add", "--cacheinfo", f"100644,{empty},.Understanding/Lessons.md")
+        self.assertIsNone(self.context())
+
+    @unittest.skipIf(os.name == "nt", "symbolic links need special rights")
+    def test_lessons_behind_a_link_in_git_do_not_count(self):
+        self.write("docs/lessons.md", f"# Lessons\n{LESSON}")
+        (self.repo / ".understanding").symlink_to("docs")
+        self.assertIsNotNone(self.context())
+        self.git("add", "-f", ".understanding")
+        self.assertIsNone(self.context())
+
+    def test_no_lessons_in_quiet_mode(self):
+        self.lesson()
+        self.write(".own-your-code.json", '{"mode": "quiet"}')
+        self.git("add", ".own-your-code.json")
+        self.git("commit", "-q", "-m", "quiet")
+        self.assertIsNone(self.context())
+
+    def test_a_session_starts_when_the_lessons_are_broken(self):
+        self.write(".understanding/lessons.md", "")
+        self.assertIsNone(self.context())
+        self.lessons.write_bytes(b"\xff\xfe## \n- Avoid:")
+        self.assertIsNone(self.context())
+        self.lessons.unlink()
+        self.lessons.mkdir()
+        self.assertIsNone(self.context())
+
+    def test_a_pause_shows_what_went_wrong_in_the_same_files(self):
+        self.write("pay/refunds.py", 'db.execute("DELETE FROM a")\n')
+        self.write("refunds.py", "x = 1\n")
+        self.lesson("the other file broke", "refunds.py")
+        self.assertNotIn("broke", self.pause())
+        for number in range(4):
+            self.lesson(f"mistake {number}", "pay/refunds.py")
+        output = self.pause()
+        self.assertIn("\n- pay/refunds.py: mistake 3. Avoid: run every test that moves money twice\n", output)
+        self.assertEqual(output.count("mistake"), 3)
+        self.assertNotIn("the other file", output)
+        self.run_program("explained")
+
+        self.write("pay/refunds.py", 'db.execute("DELETE FROM b")\n')
+        self.git("add", ".")
+        self.assertIn("mistake 3", self.run_program("hook", "--git", code=1))
 
 
 if __name__ == "__main__":

@@ -11,6 +11,7 @@ mod github;
 mod install;
 mod json_file;
 mod learn;
+mod lessons;
 mod look;
 mod menu;
 mod packages;
@@ -81,7 +82,8 @@ enum Command {
     },
     /// List open items in .understanding/debt.md
     Debt,
-    /// Show which kinds of risk you missed, explained and skipped in the last 90 days
+    /// Show which kinds of risk failed, and which ones you missed, explained and skipped, in the
+    /// last 90 days
     Stats,
     /// Show how risky code fails and what prevents it, with something that really happened
     Learn {
@@ -108,6 +110,21 @@ enum Command {
         /// What really happens, like "a retry pays the user twice"
         #[arg(allow_hyphen_values = true)]
         what: String,
+    },
+    /// Write down what went wrong in a session and how to avoid it, or list these notes
+    Lesson {
+        /// What really happened, like "a retry paid the user twice". Without it, all are listed
+        #[arg(allow_hyphen_values = true, requires_all = ["at", "solution", "avoid"])]
+        what: Option<String>,
+        /// The file and the function, like "refunds.py refund()"
+        #[arg(long, value_name = "PLACE", requires = "what")]
+        at: Option<String>,
+        /// What solved it, like "every refund has an idempotency key"
+        #[arg(long, value_name = "TEXT", requires = "what", allow_hyphen_values = true)]
+        solution: Option<String>,
+        /// What to do or to check next time, like "run every test that moves money twice"
+        #[arg(long, value_name = "TEXT", requires = "what", allow_hyphen_values = true)]
+        avoid: Option<String>,
     },
     /// Strict mode: the paused code has been explained
     Explained,
@@ -174,6 +191,12 @@ fn main() {
             }
         }
         Some(Command::Missed { at, what }) => debt::missed(&at, &what, dir),
+        Some(Command::Lesson { what, at, solution, avoid }) => match (what, at, solution, avoid) {
+            (Some(what), Some(at), Some(solution), Some(avoid)) => {
+                lessons::lesson(&what, &at, &solution, &avoid, dir)
+            }
+            _ => lessons::list(dir),
+        },
         Some(Command::Explained) => reminder::explained(dir),
         Some(Command::Skip { reason }) => reminder::skip(&reason.join(" "), dir),
     };

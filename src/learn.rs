@@ -61,10 +61,11 @@ pub fn learn(name: &str, dir: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
-/// What somebody missed most comes first.
+/// What failed or was missed most comes first.
 fn list(kinds: &mut [Kind], dir: Option<&Path>) {
     let known = last_90_days(&root_of(dir)).unwrap_or_default();
-    let missed = |kind: &Kind| known.get(kind.name).map_or(0, |[missed, ..]| *missed);
+    let missed =
+        |kind: &Kind| known.get(kind.name).map_or(0, |[failed, missed, ..]| failed + missed);
     kinds.sort_by_key(|kind| Reverse(missed(kind)));
     let is_new = missed(&kinds[0]) == 0;
 
@@ -78,7 +79,7 @@ fn list(kinds: &mut [Kind], dir: Option<&Path>) {
         say(&format!("{number:>5}  {:<35}{}", kind.name, question_about(kind.name)));
     }
     if !is_new {
-        say("\nThe numbers say how often you missed it in the last 90 days.");
+        say("\nThe numbers say how often it failed or you missed it in the last 90 days.");
     }
 }
 

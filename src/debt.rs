@@ -2,7 +2,7 @@
 //! sees it.
 
 use std::path::{Path, PathBuf};
-use std::{env, fs};
+use std::{env, fmt, fs};
 
 use chrono::{Days, Local, NaiveDate};
 
@@ -39,22 +39,46 @@ pub fn missed(place: &str, what: &str, dir: Option<&Path>) -> Result<(), String>
     let start = dir.unwrap_or_else(|| Path::new("."));
     let repo = Repository::at(start, &Git::plain()).ok_or("Not inside a Git repository.")?;
 
-    let (file, name) = split_place(&place);
-    let file = path_in(&repo.root, start, file);
-    let place = format!("{file} {name}");
-    let place = place.trim();
+    let place = find_place(&place, &repo.root, start);
     let today = today();
     let review = today + Days::new(PAUSES[0]);
     add(&repo, &format!("- [ ] {today} | medium | `{place}` | {what} | review {review}\n"))?;
-    let kinds = kinds_in(&repo.root, &file, name);
+    let kinds = kinds_in(&repo.root, &place.file, &place.name);
     remember(&repo, "missed", kinds.iter().map(String::as_str));
-    let hint = if repo.root.join(&file).exists() {
-        String::new()
-    } else {
-        format!(" There is no file {file} here yet, so check that this is its path.")
-    };
+    let hint = place.hint(&repo.root);
     say(&format!("Wrote to {DEBT}: {place}. It comes back on {review}.{hint}"));
     Ok(())
+}
+
+/// Where a piece of code is.
+pub struct Place {
+    /// The path from the root of the repository.
+    pub file: String,
+    /// The function, or whatever somebody wrote after the file.
+    pub name: String,
+}
+
+impl fmt::Display for Place {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(format!("{} {}", self.file, self.name).trim())
+    }
+}
+
+impl Place {
+    pub fn hint(&self, root: &Path) -> String {
+        if root.join(&self.file).exists() {
+            return String::new();
+        }
+        format!(" There is no file {} here yet, so check that this is its path.", self.file)
+    }
+}
+
+/// Reads a place like "refunds.py:12 refund()". The agent can stand in a folder inside of the
+/// repository.
+pub fn find_place(text: &str, root: &Path, start: &Path) -> Place {
+    let text = text.replace('`', "");
+    let (file, name) = split_place(text.trim());
+    Place { file: path_in(root, start, file), name: name.to_string() }
 }
 
 /// Splits "refunds.py:12 refund()" into the file and the name. The number of the line is left out,
@@ -65,7 +89,7 @@ fn split_place(place: &str) -> (&str, &str) {
     (part(1).unwrap_or(place), part(5).unwrap_or_default())
 }
 
-/// The path of a file from the root of the repository. The agent can stand in a folder inside of it.
+/// The path of a file from the root of the repository.
 fn path_in(root: &Path, start: &Path, file: &str) -> String {
     let full = start.join(file).canonicalize().ok();
     let inside = full.as_deref().zip(root.canonicalize().ok());

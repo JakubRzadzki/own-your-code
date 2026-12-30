@@ -23,7 +23,7 @@ Then stop and wait. Do not write the plan for them. If they are stuck on one poi
 
 ## 2. Find the holes
 
-Read the relevant code first, and `.own-your-code.json` if the repository has one: its `high` paths are always high risk and its `notes` are facts about the project. Then name at most 3 gaps that would change the design: duplicates, reruns, two users at once, late data, partial failure, permissions, volume. Ask how each should behave. Skip gaps that do not matter here. `../explain-back/failures.md` says for each kind of risk how such code usually fails; read the parts that this plan touches. Without that file, `~/.own-your-code/bin/own-your-code learn money` prints the part about money.
+Read the relevant code first, and `.own-your-code.json` if the repository has one: its `high` paths are always high risk and its `notes` are facts about the project. Then name at most 3 gaps that would change the design: duplicates, reruns, two users at once, late data, partial failure, permissions, volume. Ask how each should behave. Skip gaps that do not matter here. `../explain-back/failures.md` says for each kind of risk how such code usually fails; read the parts that this plan touches. Without that file, `~/.own-your-code/bin/own-your-code learn money` prints the part about money. If the repository has `.understanding/lessons.md`, it says what went wrong in this project before.
 
 If their design is wrong or more complex than needed, say so and say why.
 

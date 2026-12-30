@@ -21,6 +21,7 @@ use crate::debt::{self, DEBT, one_line, today};
 use crate::docstring::{docstring_lines, is_python};
 use crate::files::{self, hash};
 use crate::github;
+use crate::lessons;
 use crate::packages::{is_list, new_packages, packages};
 use crate::risk::{
     ADDS_PACKAGE, Rules, SETTINGS, TestLine, WEAKENS_TEST, question_about, rank, validate_settings,
@@ -101,8 +102,8 @@ pub fn read_input() -> Value {
 pub fn answer(payload: Value) -> i32 {
     let caller = caller_of(&payload);
     if matches!(caller, Caller::Other) && payload["hook_event_name"] == "SessionStart" {
-        if let Some(line) = in_time(move |git| start_of_session(&payload, git)) {
-            print_json(&json!({"systemMessage": line})); // the user sees this, and the model does not
+        if let Some(answer) = in_time(move |git| start_of_session(&payload, git)) {
+            print_json(&answer);
         }
         return 0;
     }
@@ -195,12 +196,31 @@ fn in_time<T: Send + 'static>(check: impl FnOnce(&Git) -> Option<T> + Send + 'st
     }
 }
 
-/// What the user should hear when a session starts: how much comes back for a review today. Once a
-/// day is enough.
-fn start_of_session(payload: &Value, git: &Git) -> Option<String> {
+/// What a session starts with. The user hears what comes back for a review today, and the agent gets
+/// the lessons from earlier sessions.
+fn start_of_session(payload: &Value, git: &Git) -> Option<Value> {
     let repo = Repository::at(&folder_from(payload), git)?;
+    if mode_of(&committed_settings(&repo.root, "HEAD", git)?) == Mode::Quiet {
+        return None;
+    }
+    let mut answer = json!({});
+    // A long session also starts again in the middle of the work. Nobody wants a review then.
+    if payload["source"] != "compact"
+        && let Some(line) = what_comes_back(&repo)
+    {
+        answer["systemMessage"] = line.into(); // the user sees this, and the model does not
+    }
+    if let Some(lessons) = lessons::at_start(&repo, git) {
+        answer["hookSpecificOutput"] =
+            json!({"hookEventName": "SessionStart", "additionalContext": lessons});
+    }
+    if answer == json!({}) { None } else { Some(answer) }
+}
+
+/// How much comes back for a review today. Once a day is enough.
+fn what_comes_back(repo: &Repository) -> Option<String> {
     let due = debt::due_today(&repo.root);
-    if due == 0 || mode_of(&committed_settings(&repo.root, "HEAD", git)?) == Mode::Quiet {
+    if due == 0 {
         return None;
     }
     let today = today().to_string();
@@ -261,7 +281,8 @@ fn before_agent_command(payload: &Value, git: &Git) -> Option<Pause> {
             ),
         )
     };
-    let reason = format!("own-your-code: {reason}:\n{}", list(&risks.places));
+    let lessons = lessons::about(&risks.files(), &repo, git);
+    let reason = format!("own-your-code: {reason}:\n{}{lessons}", list(&risks.places));
     Some(Pause { message: format!("{reason}\n{task}"), reason })
 }
 
@@ -304,8 +325,8 @@ fn before_git_commit(git: &Git) -> Option<Pause> {
     } else {
         "To commit as is, run the same command again.".to_string()
     };
-    let places = list(&risks.places);
-    let reason = format!("own-your-code: this commit contains high-risk code:\n{places}");
+    let (places, lessons) = (list(&risks.places), lessons::about(&risks.files(), &repo, git));
+    let reason = format!("own-your-code: this commit contains high-risk code:\n{places}{lessons}");
     let questions = questions(risks.labels());
     let message = format!(
         "{reason}\nAsk yourself:\n{questions}\n\
@@ -563,6 +584,11 @@ impl Risks {
 
     fn labels(&self) -> impl Iterator<Item = &str> {
         self.places.iter().map(|(_, label)| label.as_str())
+    }
+
+    fn files(&self) -> Vec<&str> {
+        let files = self.places.iter().filter_map(|(place, _)| place.rsplit_once(':'));
+        files.map(|(file, _)| file).collect()
     }
 
     /// The first line of the file holds the hashes, every other line one place and its label.
