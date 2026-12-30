@@ -26,6 +26,7 @@ use crate::risk::{
     ADDS_PACKAGE, Rules, SETTINGS, TestLine, WEAKENS_TEST, question_about, rank, validate_settings,
 };
 use crate::say;
+use crate::stats::remember;
 
 const MAX_SHOWN: usize = 6;
 const MAX_FILE_BYTES: usize = 500_000;
@@ -305,7 +306,7 @@ fn before_git_commit(git: &Git) -> Option<Pause> {
     };
     let places = list(&risks.places);
     let reason = format!("own-your-code: this commit contains high-risk code:\n{places}");
-    let questions = questions(risks.places.iter().map(|(_, label)| label.as_str()));
+    let questions = questions(risks.labels());
     let message = format!(
         "{reason}\nAsk yourself:\n{questions}\n\
          If you have no answer, run the explain-back skill in your agent.\n{task}"
@@ -558,6 +559,10 @@ impl Risks {
             }
         }
         risks
+    }
+
+    fn labels(&self) -> impl Iterator<Item = &str> {
+        self.places.iter().map(|(_, label)| label.as_str())
     }
 
     /// The first line of the file holds the hashes, every other line one place and its label.
@@ -1167,6 +1172,7 @@ fn read_diff(
 pub fn explained(dir: Option<&Path>) -> Result<(), String> {
     let Some((repo, paused)) = paused_here(dir)? else { return Ok(()) };
     mark_as_seen(&repo, &paused)?;
+    remember(&repo, "explained", paused.labels());
     let places = count(paused.places.len());
     say(&format!("Marked as explained: {places}. It can go through now."));
     Ok(())
@@ -1191,6 +1197,7 @@ pub fn skip(reason: &str, dir: Option<&Path>) -> Result<(), String> {
     }
     let written = debt::add(&repo, &items);
     mark_as_seen(&repo, &paused)?;
+    remember(&repo, "skipped", paused.labels());
     // A list that cannot be written must not keep the commit paused.
     let written = match written {
         Ok(()) => format!("Wrote to {DEBT}: {}", count(paused.places.len())),
@@ -1259,7 +1266,7 @@ fn rules_on_disk(root: &Path, mistakes: &mut Vec<String>) -> Result<Rules, Strin
 }
 
 /// Finds the risky lines, and puts what is wrong in the settings on the disk into `mistakes`.
-fn find(
+pub fn find(
     paths: &[PathBuf],
     staged: bool,
     base: Option<&str>,

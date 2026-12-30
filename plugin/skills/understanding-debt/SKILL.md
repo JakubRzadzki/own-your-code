@@ -34,6 +34,8 @@ High risk means it writes or deletes data, joins or deduplicates, handles money,
 
 Show open items, high risk first, then oldest first. Add one line: how many were opened and how many were paid in the last 30 days. If more were opened than paid, say so plainly: the pace is too high or the changes are too big.
 
+When they ask what they get wrong most often, run `~/.own-your-code/bin/own-your-code stats`.
+
 ## Review
 
 Ask again about what they got wrong. Do this when they want a review, or say that something is due.

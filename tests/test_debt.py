@@ -18,6 +18,85 @@ PROGRAM = ROOT / "target/debug" / ("own-your-code.exe" if WINDOWS else "own-your
 HEADING = "# Understanding debt\n\n"
 REFUND = "def refund(user):\n    pay(user)\n"
 
+# In each of these files, clean() deletes data, and everything around it is about passwords.
+CLEAN = {
+    "python": ("a.py", """
+def clean_up():
+    check_password(user)
+
+def clean():
+    x = 1
+
+    db.execute("DELETE FROM users")
+
+check_password(user)
+"""),
+    "a call above it": ("a.py", """
+clean()
+
+def pay():
+    if clean():
+        check_password(user)
+
+def clean():
+    db.execute("DELETE FROM users")
+"""),
+    "a decorator": ("a.py", """
+@app.post("/clean")
+@retry
+def clean():
+    db.execute("DELETE FROM users")
+
+def pay():
+    check_password(user)
+"""),
+    "arguments": ("a.py", """
+def clean(
+    user,
+) -> None:
+    db.execute("DELETE FROM users")
+
+def pay():
+    check_password(user)
+"""),
+    "a method": ("a.py", """
+class A:
+    def pay(self):
+        check_password(user)
+
+    def clean(self):
+        db.execute("DELETE FROM users")
+"""),
+    "braces": ("a.js", """
+function pay() {
+  check_password(user);
+}
+function clean() {
+  db.execute("DELETE FROM users");
+}
+check_password(user);
+"""),
+    "braces below": ("A.cs", """
+  void Pay()
+  {
+    check_password(user);
+  }
+
+  void clean()
+  {
+    db.execute("DELETE FROM users");
+  }
+"""),
+    "one line": ("a.js", """
+const pay = () => check_password(user);
+const clean = () => db.execute("DELETE FROM users");
+function run() {
+  clean();
+}
+"""),
+}
+CLEAN["line ends of Windows"] = ("a.py", CLEAN["python"][1].replace("\n", "\r\n"))
+
 
 class DebtTest(unittest.TestCase):
     def setUp(self):
@@ -378,6 +457,86 @@ class DebtTest(unittest.TestCase):
         self.make_list("[ ] 2026-12-01 | medium | `a.py run()` | x | review 2026-12-30")
         self.assertEqual(self.start_session(cursor_version="3.0"), {})
         self.assertIsNotNone(self.start_session())  # nobody has seen it yet
+
+    # Show progress
+
+    def events(self):
+        """What history.tsv says, without the names of the columns."""
+        names, *events = (self.repo / ".understanding/history.tsv").read_text("utf-8").splitlines()
+        self.assertEqual(names, "date\tevent\tkind of risk")
+        return events
+
+    def pause(self):
+        """A commit that waits in strict mode."""
+        config = self.home / ".own-your-code/config.json"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text('{"mode": "strict"}', "utf-8")
+        payload = {"tool_input": {"command": "git add . && git commit -m x"}, "cwd": str(self.repo)}
+        self.run_program("hook", cwd=self.home, code=2, input=json.dumps(payload), stdin=None)
+
+    def test_explained_and_skip_write_down_the_kinds_of_risk(self):
+        self.write("a.py", 'db.execute("DELETE FROM a")\ncheck_password(user)\n')
+        self.write("b.py", 'db.execute("DELETE FROM b")\n')
+        self.pause()
+        self.run_program("explained")
+        first = ["2026-12-30\texplained\twrites or deletes data", "2026-12-30\texplained\thandles access or secrets"]
+        self.assertEqual(self.events(), first)
+        self.run_program("explained")  # nothing is paused now
+        self.assertEqual(self.events(), first)
+
+        self.write("c.py", 'db.execute("DELETE FROM c")\n')
+        self.pause()
+        self.today = "2027-01-02"
+        self.run_program("skip", "hotfix")
+        self.assertEqual(self.events(), [*first, "2027-01-02\tskipped\twrites or deletes data"])
+        status = subprocess.run(["git", "status", "--porcelain"], cwd=self.repo, env=self.env, capture_output=True)
+        self.assertNotIn(b".understanding", status.stdout)
+
+    def test_a_history_that_cannot_be_written_keeps_nothing_paused(self):
+        self.write("a.py", 'db.execute("DELETE FROM a")\n')
+        self.pause()
+        self.write(".understanding/history.tsv/a folder", "")
+        self.assertIn("history.tsv", self.run_program("explained"))
+        self.assertIn("Nothing is paused", self.run_program("explained"))
+
+    def test_missed_finds_the_kinds_of_risk_in_the_function(self):
+        for name, (file, code) in CLEAN.items():
+            with self.subTest(name):
+                self.write(file, code)
+                self.run_program("missed", "--at", f"{file} A.clean(user)", "x")
+                self.assertEqual(self.events(), ["2026-12-30\tmissed\twrites or deletes data"])
+                shutil.rmtree(self.repo / ".understanding")
+
+    def test_missed_without_a_function_takes_the_whole_file(self):
+        self.write("a.py", 'def f():\n    check_password(user)\n\ndb.execute("DELETE FROM a")\ndb.execute("DELETE FROM b")\n')
+        both = ["2026-12-30\tmissed\thandles access or secrets", "2026-12-30\tmissed\twrites or deletes data"]
+        for place in ("a.py", "a.py what happens at night"):
+            self.run_program("missed", "--at", place, "x")
+            self.assertEqual(self.events(), both)
+            shutil.rmtree(self.repo / ".understanding")
+
+    def test_missed_in_code_without_a_known_risk(self):
+        self.write("a.py", 'def f():\n    return 1\n\ndb.execute("DELETE FROM a")\n')
+        for place in ("a.py f()", "gone.py f()"):
+            self.run_program("missed", "--at", place, "x")
+        self.assertEqual(self.events(), ["2026-12-30\tmissed\tother"] * 2)
+
+    def test_stats_sum_up_the_last_90_days(self):
+        self.assertIn("Nothing", self.run_program("stats"))
+        old, new = "2026-09-30", "2026-10-01"  # 91 and 90 days ago
+        self.write(".understanding/history.tsv", "date\tevent\tkind of risk\r\n" + "".join(f"{line}\r\n" for line in (
+            f"{old}\tmissed\thandles money", f"{new}\tmissed\tuses AI", "2026-12-30\tmissed\tuses AI",
+            "2026-12-30\texplained\thandles money", "2026-12-29\texplained\thandles money", "2026-12-28\tskipped\tuses AI",
+            "2026-12-28\tmissed\tour own kind", "yesterday\tmissed\tuses AI", "2026-12-28\tthought about\tuses AI", "", "x",
+        )))
+        output = self.run_program("stats")
+        rows = [line.split(maxsplit=3) for line in output.splitlines() if line.strip()[:1].isdigit()]
+        self.assertEqual(rows, [
+            ["2", "0", "1", "uses AI"], ["1", "0", "0", "our own kind"], ["0", "2", "0", "handles money"],
+        ])
+        self.assertRegex(output, r"(?m)^ *missed +explained +skipped")
+        self.today = "2027-06-01"
+        self.assertIn("Nothing", self.run_program("stats"))
 
 
 if __name__ == "__main__":

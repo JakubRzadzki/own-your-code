@@ -10,6 +10,7 @@ use crate::files;
 use crate::reminder::{Git, Repository, append, read};
 use crate::risk::pattern;
 use crate::say;
+use crate::stats::{kinds_in, remember};
 
 pub const DEBT: &str = ".understanding/debt.md";
 /// How many days until the next review, after 0, 1 or 2 right answers in a row. A third one closes
@@ -45,6 +46,8 @@ pub fn missed(place: &str, what: &str, dir: Option<&Path>) -> Result<(), String>
     let today = today();
     let review = today + Days::new(PAUSES[0]);
     add(&repo, &format!("- [ ] {today} | medium | `{place}` | {what} | review {review}\n"))?;
+    let kinds = kinds_in(&repo.root, &file, name);
+    remember(&repo, "missed", kinds.iter().map(String::as_str));
     let hint = if repo.root.join(&file).exists() {
         String::new()
     } else {
@@ -217,7 +220,7 @@ fn change_line(file: &Path, text: &str, line: usize, new: &str) -> Result<(), St
 }
 
 /// The folder with the list: the root of the repository, or this folder if there is none.
-fn root_of(dir: Option<&Path>) -> PathBuf {
+pub fn root_of(dir: Option<&Path>) -> PathBuf {
     let start = dir.unwrap_or_else(|| Path::new("."));
     Repository::at(start, &Git::plain()).map_or_else(|| start.to_path_buf(), |repo| repo.root)
 }
@@ -232,8 +235,14 @@ fn read_item(line: &str) -> Option<(bool, &str)> {
     }
 }
 
-/// Adds items to the list of the understanding-debt skill. It is private, so git must not see it.
+/// Adds items to the list of the understanding-debt skill.
 pub fn add(repo: &Repository, items: &str) -> Result<(), String> {
+    add_to(DEBT, "# Understanding debt\n\n", repo, items)
+}
+
+/// Adds lines to a file in .understanding, with a heading if it is new. This folder is private, so
+/// git must not see it.
+pub fn add_to(file: &str, heading: &str, repo: &Repository, lines: &str) -> Result<(), String> {
     let git = Git::plain();
     let exclude = git
         .run(&repo.root, "rev-parse --git-path info/exclude", &[])
@@ -242,9 +251,9 @@ pub fn add(repo: &Repository, items: &str) -> Result<(), String> {
     if !read(&exclude)?.lines().any(|line| line.trim() == ".understanding/") {
         append(&exclude, ".understanding/\n")?;
     }
-    let file = repo.root.join(DEBT);
-    let heading = if read(&file)?.is_empty() { "# Understanding debt\n\n" } else { "" };
-    append(&file, &format!("{heading}{items}"))
+    let file = repo.root.join(file);
+    let heading = if read(&file)?.is_empty() { heading } else { "" };
+    append(&file, &format!("{heading}{lines}"))
 }
 
 /// Lists open items in `.understanding/debt.md`, high risk first then oldest first, with a 30-day

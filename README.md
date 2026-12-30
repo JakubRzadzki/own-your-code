@@ -98,7 +98,7 @@ There is also a **commit reminder**. When an agent is about to commit code that 
 | `strict` | It stays paused until you explained the code, or said why not. The reason goes to `.understanding/debt.md` |
 | `quiet` | Nothing. You only have the skills |
 
-What you got wrong in `explain-back` comes back: after 3 days the `understanding-debt` skill asks you about the same code again. If you know it then, it asks after 14 more days and after 60 more, and closes the item. A wrong answer starts over. In Claude Code, the first session of the day tells you when something is waiting. The list is `.understanding/debt.md` in your repository, and Git never sees it.
+What you got wrong in `explain-back` comes back: after 3 days the `understanding-debt` skill asks you about the same code again. If you know it then, it asks after 14 more days and after 60 more, and closes the item. A wrong answer starts over. In Claude Code, the first session of the day tells you when something is waiting. The list is `.understanding/debt.md` in your repository, and Git never sees it. `own-your-code stats` shows which kind of risk you miss most.
 
 Strict relies on honesty. The agent is told to run `own-your-code explained` only after you answered, but nothing can force it to.
 
@@ -116,6 +116,7 @@ own-your-code debt                                            list open items in
 own-your-code review [--right 3 | --wrong 3]                  list what comes back today, and write down how it went
 own-your-code missed --at "refunds.py refund()" "a retry pays the user twice"
                                                               write down a wrong answer, so that it comes back in 3 days
+own-your-code stats                                           which kinds of risk you missed most in the last 90 days
 own-your-code uninstall [--agent kiro]
 own-your-code explained                                       strict: the paused code was explained
 own-your-code skip "hotfix, I will go through it on Monday"   strict: commit without explaining
