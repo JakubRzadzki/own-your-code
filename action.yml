@@ -1,5 +1,9 @@
 name: own-your-code
 description: Marks high-risk lines in a pull request and asks one question about each
+# How the action looks on the GitHub Marketplace.
+branding:
+  icon: eye
+  color: orange
 runs:
   using: composite
   steps:
