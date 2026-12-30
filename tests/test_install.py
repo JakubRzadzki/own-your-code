@@ -836,6 +836,24 @@ class InstallTest(unittest.TestCase):
             self.assertEqual(result.stdout, b"")
         self.assertTrue(self.exists(".kiro/skills/explain-back/SKILL.md"))
 
+    def test_status_shows_when_the_program_was_installed_and_how_to_update_it(self):
+        self.assertNotIn("installed on", self.run_program("status"))
+        self.install("--agent", "kiro", OWN_YOUR_CODE_TODAY="2026-12-01")
+        self.assertIn("Nothing to change.", self.install(OWN_YOUR_CODE_TODAY="2026-12-30"))
+        output = self.run_program("status", OWN_YOUR_CODE_TODAY="2026-12-30")
+        self.assertRegex(output, r"^own-your-code \S+, installed on 2026-12-01\n")
+        self.assertIn("install.ps1 | iex" if WINDOWS else "install.sh | sh", output)
+
+        # The script has put a newer program there, but nobody went through the menu yet.
+        config = self.read_json(".own-your-code/config.json")
+        config["installed"] = "0.1.0 2026-01-01"
+        self.write(".own-your-code/config.json", json.dumps(config))
+        output = self.run_program("status")
+        self.assertNotIn("installed on", output)
+        self.assertIn("Not up to date", output)
+        self.install(OWN_YOUR_CODE_TODAY="2026-12-30")
+        self.assertIn("installed on 2026-12-30", self.run_program("status"))
+
     def test_status_notices_what_is_missing(self):
         self.install("--agent", "claude,kiro")
         self.assertNotIn("Not up to date", self.run_program("status"))

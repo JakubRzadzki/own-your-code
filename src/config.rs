@@ -55,6 +55,8 @@ impl Mode {
 #[derive(Clone, Default)]
 pub struct Config {
     pub mode: Mode,
+    /// The version that was installed last, and the day: "0.8.0 2026-12-30".
+    pub installed: String,
     /// Ids from the table in agents.rs.
     pub agents: BTreeSet<String>,
     /// Every file that we wrote, with a hash of what we wrote. If the file has another hash now, the
@@ -82,6 +84,7 @@ impl Config {
         };
         Some(Config {
             mode: json["mode"].as_str().and_then(Mode::from_name).unwrap_or_default(),
+            installed: json["installed"].as_str().unwrap_or_default().to_string(),
             agents: list("agents").into_iter().collect(),
             files: table("files"),
             hooks: table("hooks"),
@@ -96,6 +99,7 @@ impl Config {
         let created: Vec<String> = self.created.iter().map(|folder| short(folder)).collect();
         let json = json!({
             "mode": self.mode.name(),
+            "installed": self.installed,
             "agents": self.agents,
             "files": table(&self.files),
             "hooks": table(&self.hooks),
@@ -104,11 +108,17 @@ impl Config {
         format!("{json:#}\n")
     }
 
+    /// The day on which this version of the program was installed. None if that was another one.
+    pub fn installed_on(&self) -> Option<&str> {
+        self.installed.strip_prefix(concat!(env!("CARGO_PKG_VERSION"), " "))
+    }
+
     /// What is true on the way from this config to a new one, when some files are still old and some
     /// are new already. Both are ours, so a file can have two hashes here.
     pub fn on_the_way_to(&self, new: &Config) -> Config {
         let mut both = self.clone();
         both.mode = new.mode;
+        both.installed = new.installed.clone();
         both.agents.extend(new.agents.clone());
         both.hooks.extend(new.hooks.clone());
         both.created.extend(new.created.clone());

@@ -140,7 +140,7 @@ Without a name it lists all 14 kinds, and begins with those that failed or that 
 own-your-code                                                 the menu
 own-your-code install --agent kiro,claude --mode strict --yes
 own-your-code install --project .                             only the skills, in this repository
-own-your-code status                                          what is installed, where, in which mode
+own-your-code status                                          what is installed, since when, in which mode, and how to update it
 own-your-code check [--staged | --base main | files...]       preview high-risk changes and validate .own-your-code.json
 own-your-code check --base main --github                      the same, as warnings in a pull request on GitHub
 own-your-code history                                         how many of the last 200 commits it would have paused, and why

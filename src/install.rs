@@ -24,6 +24,14 @@ use crate::{debt, json_file, look, reminder, risk, say};
 static SKILLS: Dir = include_dir!("$CARGO_MANIFEST_DIR/plugin/skills");
 const PLUGIN: &str = include_str!("../plugin/.claude-plugin/plugin.json");
 
+/// How to get a newer version. We cannot say whether there is one, because the program never
+/// connects to the internet.
+const UPDATE: &str = if cfg!(windows) {
+    "irm https://raw.githubusercontent.com/JakubRzadzki/own-your-code/main/install.ps1 | iex"
+} else {
+    "curl -fsSL https://raw.githubusercontent.com/JakubRzadzki/own-your-code/main/install.sh | sh"
+};
+
 // Why something stays that we would have changed or deleted.
 const WAS_THERE: &str =
     "What was there before stays as it is. To get our version, delete it and install again:";
@@ -299,6 +307,10 @@ impl Draft {
     /// after everything else.
     fn add_program_and_config(&mut self) {
         self.new.created = self.old.created.clone();
+        self.new.installed = match self.old.installed_on() {
+            Some(_) => self.old.installed.clone(),
+            None => format!("{} {}", env!("CARGO_PKG_VERSION"), debt::today()),
+        };
         for step in &self.plan.steps {
             let files: Vec<&PathBuf> = match step {
                 Step::Write { files, .. } => files.iter().map(|(file, _)| file).collect(),
@@ -486,8 +498,11 @@ pub fn found() -> Vec<&'static Agent> {
 /// The `status` command.
 pub fn status() -> Result<(), String> {
     let installed = installed();
-    let mode = Config::load().unwrap_or_default().mode;
-    let mut top = vec![format!("own-your-code {}", env!("CARGO_PKG_VERSION"))];
+    let config = Config::load().unwrap_or_default();
+    let mode = config.mode;
+    let since = config.installed_on().map(|day| format!(", installed on {day}"));
+    let version = env!("CARGO_PKG_VERSION");
+    let mut top = vec![format!("own-your-code {version}{}", since.unwrap_or_default())];
     if !installed.is_empty() {
         top.push(format!("Mode: {}, {}", mode.name(), mode.meaning()));
     }
@@ -562,6 +577,7 @@ pub fn status() -> Result<(), String> {
             say(&format!("  {line}"));
         }
     }
+    say(&format!("\nTo update the program, run:\n  {UPDATE}"));
     Ok(())
 }
 
