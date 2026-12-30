@@ -1,0 +1,1 @@
+tools: [searchTool, shellTool],

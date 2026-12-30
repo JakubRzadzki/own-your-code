@@ -1,0 +1,1 @@
+await User.findByIdAndDelete(id);

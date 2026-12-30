@@ -1,0 +1,1 @@
+events.writeStream.format("delta")

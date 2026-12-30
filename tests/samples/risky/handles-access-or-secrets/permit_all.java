@@ -1,0 +1,1 @@
+.anyRequest().permitAll()

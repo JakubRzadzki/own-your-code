@@ -19,37 +19,84 @@ const IGNORED: &str = "*.md *.txt *.rst *.lock *-lock.* *.svg *.csv *.snap *.min
 const COMMENT: &str = r#"^\s*(#[^\[!]|#\s*$|//|/\*|\*\s|--\s|<!--)"#;
 
 /// What makes a changed line high risk. The first match wins.
-/// `(?x)` is like re.VERBOSE in Python: spaces and line breaks are only there for the reader.
-const RISKY_LINES: [(&str, &str); 6] = [
+/// `(?x)` is like re.VERBOSE in Python: spaces, line breaks and comments are only for the reader.
+/// Every pattern has a line that shows it in tests/samples.
+const RISKY_LINES: [(&str, &str); 7] = [
     (
         "writes or deletes data",
         r#"(?x)
-        (?i: \b( insert\s+into | delete\s+from | merge\s+into | truncate\s+table | alter\s+table
-            | drop\s+(table|column|database|index) | update\s+\S+\s+set )\b )
-        | \.( saveAsTable | insertInto | writeTo | to_sql | bulk_create | deleteMany | delete_many
-            | updateMany | update_many | deleteOne | updateOne | insertOne | insertMany
-            | findOneAndUpdate | findOneAndDelete | delete_object | put_object | upsert )\s*\(
+        # SQL
+        (?i: \b( insert\s+(into|overwrite) | delete\s+from | merge\s+into | truncate\s+table
+            | alter\s+table | drop\s+(table|column|database|index)
+            | update\s+\S+(\s+(as\s+)?\w+)?\s+set )\b )
+        # Spark, Delta Lake, Glue and pandas
+        | \.( saveAsTable | insertInto | writeTo | to_sql | toTable )\s*\( | \.writeStream\b
+        | \.write\s*( \.\s*\w | \\?$ ) | mode\(\s*["'](append|overwrite) | \.when(Not)?Matched\w*\(
+        | \bwrite_dynamic_frame\b | \.( to | write | sink )_( parquet | csv | excel | orc | delta )\(
+        # MongoDB, Prisma and other libraries that take an object
+        | \.( bulk_create | deleteMany | delete_many | updateMany | update_many | deleteOne | updateOne
+            | insertOne | insertMany | findOneAndUpdate | findOneAndDelete | upsert )\s*\(
         | \.( create | update | delete | destroy )\s*\(\s*\{
-        | mode\(\s*["'](append|overwrite)
+        # S3, DynamoDB, SQS, EventBridge, Kinesis, Step Functions and Glue
+        | \.( put_object | delete_object | delete_objects | copy_object | upload_file | upload_fileobj
+            | put_item | update_item | delete_item | batch_write_item | batch_writer | put_events
+            | put_records? | start_execution | start_job_run )\s*\(
+        | (sqs|queue)\w*\.send_message(_batch)?\(
+        | \.send_message(_batch)?\(\s*( QueueUrl | MessageBody | Entries )\b
+        | \bnew\s+( Put | Update | Delete | BatchWrite )\w*Command\(
+        # Redis
+        | \.( flushdb | flushall | hset | hdel | hmset | setex | lpush | rpush | sadd | srem | zadd
+            | zrem | xadd )\( | \bredis\w*\.( set | delete )\(
+        # A connection, as in db.delete(user) and db.query(User).filter(old).delete()
+        | (?i: session | db | conn | connection | repo | repository | \btx | _tx )( \. | \b.*\)\. )
+            ( add | add_all | bulk_\w+ | delete | del | remove | merge | commit | insert | update
+            | Delete | Create | Save | Commit | Updates? )\(
+        # Django, Hibernate, Spring, Mongoose, TypeORM and Entity Framework
+        | \.objects\b.*\.a?( update | delete | create | get_or_create | update_or_create | bulk_\w+ )\(
+        | \.( saveAll | saveAndFlush | deleteById | deleteAll\w* | findByIdAndDelete
+            | findByIdAndUpdate | SaveChanges(Async)? )\(
+        | \.save\(\s*[^)\s] | \.persist\(\s*[a-z] | \bawait\s.*\.( save | delete | destroy )\(\)
+        | @Transactional\b
+        # Files
+        | \bf?open\(\s*( ( [^()] | \([^()]*\) )*,\s* )?( mode\s*=\s* )?["'][rbt]*[wax+][bt+]*["']
+        | \.write_(text|bytes)\( | \bshutil\.( move | copy\w* )\( | \brmtree\( | \.unlink\(
         | \bfs::( write | remove_file | remove_dir | remove_dir_all | rename )\(
         | \bfs\.( promises\. )?( writeFile | writeFileSync | rm | rmSync | rmdir | rmdirSync
             | unlinkSync | truncate )\(
-        | \bos\.( Remove | RemoveAll | remove )\(
-        | \brm\s+-\w*r | \brmtree\( | \.unlink\("#,
+        | \bos\.( Remove | RemoveAll | remove | WriteFile | Create | Rename )\(
+        | \bFiles?\.( write | copy | move | delete )\w*\(
+        # Commands and requests
+        | \brm\s+-\w*r | \baws\s(.*\s)?s3\s+( rm | rb | mv | sync | cp )\b | \bdropdb\b
+        | \bkubectl\s(.*\s)?( delete | apply | scale )\b
+        | \bterraform\s(.*\s)?( apply | destroy )\b
+        | \bhelm\s(.*\s)?( upgrade | install | uninstall | rollback )\b
+        | \bmethod\s*[:=]\s*["'](?i: DELETE | PUT | PATCH )\b
+        | \b( axios | requests | httpx )\.( delete | put | patch )\("#,
     ),
     (
         "joins, deduplicates or aggregates",
         r#"(?x)
-        \bJOIN\s+\w | \bGROUP\s+BY\b | (?i: \brow_number\b )
+        \bJOIN\s+\w | \bGROUP\s+BY\b
+        | (?i: \b( left | right | inner | full | cross | outer )\s+join\b
+            | \bjoin\s+\S+(\s+(as\s+)?\w+)?\s+( on\s+\S+\s*= | using\s*\( )
+            | \bgroup\s+by( \s*$ | \s+[\w("`$] ) | \bselect\s+distinct\b | \brow_number\b )
         | \b(dropDuplicates|drop_duplicates)\( | \.group_?[bB]y\( | \.merge\(\s*\w+\s*,
-        | (^|[^"'])\.join\(\s*\w+\s*,"#,
+        # events.join(devices, "id"), also over several lines, but not ", ".join(names)
+        | (^|[^"'])\.join\(\s*( [\w.]+(\[[^\]]+\])?\s*, | $ )
+        | \.join\(( \s*([\w.]+\.)?broadcast\( | .*\b(on|how)\s*= )"#,
     ),
     (
         "handles access or secrets",
         r"(?xi)
-        password | passwd | secret | api_?key | access_?token | private_?key | \bjwt\b | \boauth
-        | \biam\b | assume_?role | is_?admin | require_?(login|auth) | login_required
-        | authori[sz]e | authenticate | \bpermissions?\s*[:=]",
+        password | passwd | secret | api_?key | access_?token | private_?key | \boauth
+        | \bjwt | jwt\b | _jwt | \bbearer\b | \biam\b | assume_?role
+        | is_?(admin|staff|superuser) | require_?(login|auth) | login_required
+        | authori[sz]e | authenticate | \bpermissions?\s*[:=]
+        | permission_?(classes|denied|required) | (has|check|require)_?perm(ission)?s?\b
+        | \bhas_?(any_?)?(role|authority)\b | permit_?all
+        # Which websites may call this
+        | access-control-allow | \bcors_?(origin|allow|middleware) | \bcors\( | @CrossOrigin\b
+        | allow_?origins?\b | \bcsrf",
     ),
     (
         "calculates money",
@@ -76,19 +123,39 @@ const RISKY_LINES: [(&str, &str); 6] = [
     ),
     (
         "gives an agent a tool",
-        r"(?x)
+        r#"(?x)
         @tool\b | @\w+\.tool\b | \#\[(?:[\w:]+::)?tool\b
-        | \b( registerTool | function_tool | StructuredTool )\b | \bserver\.tool\(",
+        | \b( registerTool | function_tool | StructuredTool | bind_tools )\b | \bserver\.tool\(
+        | \btools["']?\s*[:=]\s*\[\s*( [^\]\s] | $ )"#,
+    ),
+    (
+        "changes infrastructure",
+        r"(?x)
+        # An object of Kubernetes
+        ^kind:\s*( Deployment | StatefulSet | DaemonSet | Job | CronJob | Ingress | ConfigMap
+            | Secret | Service(Account)? | (Cluster)?Role(Binding)? | PersistentVolumeClaim
+            | NetworkPolicy )\b
+        | \bRemovalPolicy\.DESTROY\b",
     ),
 ];
 
+/// What looks like one of these and is not. It is taken out of a line before the rules see it.
+const HARMLESS: &str = r"(?x)
+    # Puts a path or a text together, not two tables
+    \b( \w*[pP]ath(\.(posix|win32))? | osp | op | File | String )\.join\b
+    | @Transactional\([^)]*readOnly\s*=\s*true
+    # Protects a form
+    | \{%\s*csrf_token";
+
 /// Files where other lines count too: every line, or only those that match the last item.
-const RISKY_FILES: [(&str, &str, &str); 4] = [
+const RISKY_FILES: [(&str, &str, &str); 5] = [
     ("changes what own-your-code checks", SETTINGS, ""),
     ("changes the database schema", "*migrations/* *migration/* *schema.prisma *schema.sql", ""),
     (
         "changes infrastructure",
-        "*.tf *cloudformation* Dockerfile Dockerfile.* *docker-compose*.yml *docker-compose*.yaml *helm/*",
+        "*.tf *cloudformation* Dockerfile Dockerfile.* *docker-compose*.yml *docker-compose*.yaml \
+         *helm/* *k8s/*.yaml *k8s/*.yml *kubernetes/*.yaml *kubernetes/*.yml \
+         *serverless.yaml *serverless.yml",
         "",
     ),
     (
@@ -96,6 +163,8 @@ const RISKY_FILES: [(&str, &str, &str); 4] = [
         ".github/workflows/* *.gitlab-ci.yml",
         r"(?i)deploy|publish|gh\s+release",
     ),
+    // Only in Python (Django), because in JavaScript this also saves what a canvas looks like.
+    ("writes or deletes data", "*.py", r"\.(save|delete)\(\)"),
 ];
 
 /// The patterns above, ready to use. Preparing them is the slowest part of the reminder.
@@ -103,6 +172,7 @@ pub struct Rules {
     high: Vec<Regex>,
     ignored: Vec<Regex>,
     comment: Regex,
+    harmless: Regex,
     files: Vec<(&'static str, Vec<Regex>, Regex)>,
     lines: Vec<(&'static str, Regex)>,
     custom: Vec<(String, Regex)>,
@@ -136,6 +206,7 @@ impl Rules {
             high: from_project("high"),
             ignored,
             comment: pattern(COMMENT),
+            harmless: pattern(HARMLESS),
             files: RISKY_FILES
                 .map(|(label, files, line)| (label, paths(files), pattern(line)))
                 .into(),
@@ -174,8 +245,7 @@ impl Rules {
                 return Some(Cow::Borrowed(label));
             }
         }
-        // os.path.join(a, b) puts a path together. Only a join of tables is risky.
-        let text = text.replace("path.join(", "path(");
+        let text = self.harmless.replace_all(text, " ");
         for (label, line) in &self.lines {
             if line.is_match(&text) {
                 return Some(Cow::Borrowed(label));
